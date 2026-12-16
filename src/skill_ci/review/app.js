@@ -1,0 +1,420 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = value => String(value ?? "").replace(/[&<>"']/g, c =>
+  ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[c]);
+const paths = {
+  expand:"M3 10V3h7 M14 3h7v7 M3 14v7h7 M14 21h7v-7",
+  files:"M4 4h6l2 3h8v13H4z M4 10h16",
+  doc:"M6 3h8l5 5v13H6z M14 3v6h5 M9 13h7 M9 17h5",
+  chat:"M4 4h16v13H9l-5 4z M8 9h8 M8 13h5",
+  flag:"M12 3 2 20h20z M12 9v4 M12 16v.4",
+  refresh:"M20 11a8 8 0 1 0-2 6 M20 4v7h-7",
+  find:"M16 10a6 6 0 1 1-12 0 6 6 0 1 1 12 0 M15 15l6 6",
+  check:"m4 13 5 5L20 6", left:"m15 5-7 7 7 7",right:"m9 5 7 7-7 7",
+  up:"m5 15 7-7 7 7", down:"m5 9 7 7 7-7",close:"m6 6 12 12M18 6 6 18",
+  link:"M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2 M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2",
+  plus:"M12 5v14M5 12h14", menu:"M3 6h18M3 12h18M3 18h18",
+  diff:"M3 4h18v16H3z M12 4v16 M6 12h3 M15 12h3 M16.5 10.5v3",
+  eye:"M2 12q10-15 20 0-10 15-20 0 M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+};
+const icon = name => `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+const button = (action, label, img="", cls="", value="", title="") =>
+  `<button type="button" data-act="${action}" class="${cls}" data-value="${esc(value)}" ${title ? `title="${esc(title)}" aria-label="${esc(title)}"` : ""}>${img ? icon(img) : ""}${label}</button>`;
+const count = n => `<span class="count">${n}</span>`;
+const options = (pairs, key) => pairs.map(([k,v])=>`<option value="${esc(k)}" ${k===key?"selected":""}>${esc(v)}</option>`).join("");
+const empty = text => `<div class="empty">${esc(text)}</div>`;
+const params = new URLSearchParams(location.search);
+let state, file, tab = "files", filter = "", unreviewed = false, preview = false, compact = true;
+let visible = [], focus = -1, drawer = "", renderId = 0, timer, busy = false, solo = -1;
+const page = $("page"), panel = $("panel"), modal = $("modal");
+const push = '<span class="push"></span>';
+const read = path => state.reviewed.includes(path);
+const current = () => state.files[file];
+const notes = path => state.comments.filter(c => c.path === path);
+const finding = id => state.findings.find(f => f.id === id);
+const thread = id => state.comments.find(c => c.id === id);
+const query = () => $("query").value.trim().toLowerCase();
+const primaryPath = path => path.endsWith("/SKILL.md") ? path.slice(0,-9) : path;
+function notice(message) {
+  clearTimeout(timer);
+  $("notice").textContent = message;
+  $("notice").hidden = !message;
+  if (message) timer = setTimeout(()=> $("notice").hidden = true, 5800);
+}
+async function api(path, args={}, data) {
+  const url = new URL(path, location.origin);
+  if (state) url.searchParams.set("profile", state.name);
+  for (const [k,v] of Object.entries(args)) if (v) url.searchParams.set(k,v);
+  const res = await fetch(url, data ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)} : {});
+  const result = await res.json();
+  if (!res.ok) throw Error(result.error || res.statusText);
+  return result;
+}
+async function load(name, refresh=false) {
+  if (busy) return;
+  busy = true;
+  $("profiles").disabled = $("refresh").disabled = true;
+  notice("Reading sources…");
+  try {
+    const next = await api(refresh?"/reload":"/snapshot",{profile:name},refresh?{}:undefined);
+    const first = !state;
+    state = next;
+    $("profiles").innerHTML = options(state.profiles.map(p=>[p,p]),state.name);
+    if (!refresh) {
+      filter = state.sources.length===1 ? "all" : "target";
+      $("query").value = "";
+      unreviewed = false;
+      drawer = "";
+      if (first && ["files","chat","flag"].includes(params.get("view"))) tab = params.get("view");
+      if (first) file = params.get("file");
+      solo = -1;
+    }
+    if (!Object.hasOwn(state.files,file)) {
+      const candidates = Object.keys(state.files).filter(p=>state.files[p].columns[state.target]);
+      file = candidates.filter(p=>state.files[p].changes.length && p.endsWith("/SKILL.md"))
+        .sort((a,b)=>(state.refs[b]?.length||0)-(state.refs[a]?.length||0))[0]
+        || candidates.find(p=>state.files[p].changes.length) || candidates[0];
+    }
+    if (first && current().kind==="missing") filter="all";
+    focus = first && Number(params.get("line")) ? rowFor(+params.get("line")) : -1;
+    if (first && params.get("mode")==="preview") preview=true;
+    notice(refresh?"Snapshot refreshed":"");
+    draw();
+  } catch(e) {
+    if (!state) page.innerHTML = empty(e.message);
+    else $("profiles").value=state.name;
+    notice(e.message);
+  } finally { busy=false; $("profiles").disabled=$("refresh").disabled=false; }
+}
+function rowFor(line) { return line ? current().rows.findIndex(r=>r[state.target]===line) : -1; }
+function writeUrl() {
+  const p=new URLSearchParams({profile:state.name,view:tab,file});
+  const line=current().rows[focus]?.[state.target];
+  if (line) p.set("line",line);
+  if(preview)p.set("mode","preview");
+  history.replaceState(null,"","?"+p);
+  document.title=(tab==="files"?file:"Skill review")+" · "+state.name;
+}
+function fileMatches(p) {
+  const f=state.files[p], q=query();
+  if (unreviewed && read(p)) return false;
+  if (filter==="target" && !f.columns[state.target]) return false;
+  if (filter==="changed" && !["changed","added","missing"].includes(f.kind)) return false;
+  if (filter==="both" && !f.columns.every((col,i)=>i===state.base || (col && JSON.stringify(col)!==JSON.stringify(f.columns[state.base])))) return false;
+  if (filter==="targetChanged" && JSON.stringify(f.columns[state.target])===JSON.stringify(f.columns[state.base])) return false;
+  if (filter==="noted" && !notes(p).length) return false;
+  if (["added","missing","same"].includes(filter) && f.kind!==filter) return false;
+  return !q || p.toLowerCase().includes(q) || f.columns.some(col=>col?.some(line=>line.toLowerCase().includes(q)));
+}
+function feed() {
+  const rows=tab==="chat" ? [...state.comments].reverse() : [
+    ...state.findings.map(f=>({...f,...thread(f.id)})),
+    ...state.comments.filter(c=>c.rule_id && !finding(c.id))];
+  return rows.filter(c=>{
+    if (filter==="current" && !finding(c.id)) return false;
+    if (filter==="past" && finding(c.id)) return false;
+    if (filter==="replied" && !c.reply || filter==="waiting" && c.reply || filter==="linked" && !c.commits?.length || filter==="stale" && !c.stale) return false;
+    return [c.path,c.rule_id,c.body,c.message,c.reply,c.id,...(c.commits||[])].join(" ").toLowerCase().includes(query());
+  });
+}
+function drawList() {
+  const browsing=tab==="files", total=Object.keys(state.files).length, reviewed=state.reviewed.length;
+  $("tabs").innerHTML=[["files","Files",total],["chat","Discussions",state.comments.length],["flag","Advisories",state.findings.length]]
+    .map(([key,label,n])=>button("tab",label+" "+count(n),key,tab===key?"on":"",key)).join("");
+  const n = browsing?reviewed:tab==="chat"?state.comments.filter(c=>c.reply).length:state.findings.filter(f=>thread(f.id)).length;
+  const max = browsing?total:tab==="chat"?state.comments.length:state.findings.length;
+  $("progress").innerHTML=`<div class="flex">${browsing?"Review progress":tab==="chat"?"With replies":"Discussed"}${push}<small>${n} / ${max}</small></div><progress aria-label="Progress" value="${n}" max="${max||1}"></progress>`;
+  $("query").placeholder=browsing?"Find a file or text":"Search discussions";
+  const filters = browsing ? [["target","Target files"],["all","All files"],...(state.sources.length===1?[]:
+    [["changed","All differences"],...(state.sources.length===3?[["targetChanged","Target vs base"],["both","Both sides changed"]]:[]),["added","Target only"],["missing","Missing in target"],["same","Identical"]]),["noted","With comments"]] :
+    [["all","All discussions"],...(tab==="flag"?[["current","Current warnings"],["past","Past discussions"]]:[]),["waiting","Awaiting reply"],["replied","With reply"],["linked","Linked commits"],["stale","Original line changed"]];
+  $("filters").innerHTML=`<select id="kind" aria-label="Filter">${options(filters,filter)}</select>`+(browsing?button("unread","Unreviewed","",unreviewed?"active":"border"):"");
+  $("kind").onchange=e=>{filter=e.target.value;drawList();if (!browsing) drawPage();else if(visible.length && !visible.includes(file)) go(visible[0]);};
+  let html="";
+  if (browsing) {
+    visible=Object.keys(state.files).filter(fileMatches);
+    let last="", lastFolder="";
+    const listed=new Set(visible);
+    for (const p of visible) {
+      const f=state.files[p], pieces=p.split("/"), group=pieces[0]==="agents"?"Agents":pieces.length===1?"Documents":"Skills";
+      if (last!==group) html+=`<div class="group">${esc(group)}</div>`;
+      last=group;
+      const nested=group==="Skills"&&pieces.length>2;
+      const label=nested ? pieces.at(-1) : group==="Skills" ? primaryPath(p) : pieces.slice(1).join("/")||p;
+      if(nested && lastFolder!==pieces[0] && !listed.has(pieces[0]+"/SKILL.md"))
+        html+=`<div class="group">${esc(pieces[0])}</div>`;
+      lastFolder=pieces[0];
+      const num=notes(p).length;
+      html+=button("file",`<span class="dot ${f.kind}" title="${f.kind}"></span><span class="ellipsis">${esc(label)}</span>${push}${num?count(num):""}${read(p)?icon("check"):""}`,"",(nested?"nested ":"")+(p===file?"sel":read(p)?"read":""),p,p);
+    }
+    $("total").textContent=visible.length+" files";
+  } else {
+    const rows=feed();
+    for (const c of rows) html+=button("scroll",`<span class="ellipsis">${esc(c.rule_id?c.rule_id+" · ":"")}${esc(primaryPath(c.path))}</span>${push}${c.reply?icon("check"):""}`,"","",c.id);
+    $("total").textContent=rows.length+" results";
+  }
+  $("list").innerHTML=html||empty("No matches");
+}
+function openTab(next) {
+  tab=next; filter=tab==="files"?"target":tab==="flag"?"current":"all";
+  $("query").value="";drawer="";unreviewed=false;draw();
+}
+function go(path,line) {
+  if (!Object.hasOwn(state.files,path)) return notice("This file is outside the comparison.");
+  if (tab!=="files"){tab="files";filter="all";$("query").value="";}
+  file=path;
+  if(line || !current().columns[solo])solo=-1;
+  if (!fileMatches(path)){filter="all";unreviewed=false;$("query").value="";}
+  focus=rowFor(line); if (line) preview=false;
+  drawer="";document.body.classList.remove("menu");draw();
+}
+function step(amount){
+  const i=visible.indexOf(file);
+  if (visible.length) go(visible[(i+amount+visible.length)%visible.length]);
+}
+function change(by){
+  const changes=current().changes;
+  if (!changes.length) return;
+  const starts=changes.filter((n,i)=>!i||n!==changes[i-1]+1);
+  focus=(by>0 ? starts.find(n=>n>focus)??starts[0] : starts.findLast(n=>n<focus)??starts.at(-1));
+  preview=false;drawPage();
+}
+function draw(){
+  drawList();drawPage();drawPanel();
+  $("list").querySelector(".sel")?.scrollIntoView({block:"nearest"});
+}
+function toolbar(){
+  const f=current(), done=read(file);
+  const menu=button("menu","","menu","","","Files").replace("<button",'<button id="menu"');
+  const title=tab==="files"?file:tab==="chat"?"Discussions":"Lint advisories";
+  $("toolbar").innerHTML=menu+`<div class="title">${icon(tab==="files"?"doc":tab)}<span title="${esc(title)}">${esc(title)}</span></div>`+push+
+    (tab==="files"?`<div class="seg">${button("source",state.sources.length===1?"Source":"Diff","diff",!preview?"on":"")}${button("preview","Preview","eye",preview?"on":"")}</div>`+
+    button("review",done?"Reviewed":"Mark reviewed","check",done?"active":"primary","",done?"Reopen for review":"Mark reviewed"):count(feed().length));
+  $("actions").innerHTML=tab==="files"?button("refs","References "+count(state.refs[file]?.length||0),"link",drawer==="refs"?"active":"")+
+    button("notes","Comments "+count(notes(file).length),"chat",drawer==="notes"?"active":"")+
+    button("new","Comment","plus","optional")+push+
+    (solo>=0?button("all-sides","All sources","diff","border"):!preview&&state.sources.length>1?button("compact",compact?"Show all lines":"Hide unchanged","","border")+
+    button("prev-change","","up","","","Previous change")+`<small>${f.changes.length} changed lines</small>`+button("next-change","","down","","","Next change"):"")+
+    button("prev","","left","border","","Previous file")+button("next","","right","border","","Next file"):
+    tab==="chat"?"Comments, replies and linked commits in this comparison.":
+    !state.scanHead?"No snapshot supplied. Start with --advisories FILE to load warnings.":`Snapshot ${esc(state.scanHead.slice(0,9))} · ${state.scanHead===state.sources[state.target].revision?"Advisory only":"Target revision changed. Refresh the scan."}`;
+}
+
+function highlight(value, reference){
+  if (!value || !reference || value===reference) return esc(value);
+  let a=0, b=0;
+  while (a<value.length && value[a]===reference[a]) a++;
+  while (b<value.length-a && b<reference.length-a && value.at(-1-b)===reference.at(-1-b)) b++;
+  if (a+b < 8) return esc(value);
+  return esc(value.slice(0,a))+"<mark>"+esc(value.slice(a,value.length-b))+"</mark>"+esc(value.slice(value.length-b));
+}
+function lines(f) {
+  const marked=new Set(notes(file).map(c=>c.line).filter(Boolean));
+  if(solo>=0 && !f.columns[solo])return empty("File absent");
+  const keep=new Set();
+  for (const row of [...f.changes,focus,...[...marked].map(rowFor)]) {
+    if(row>=0) for(let i=row-2;i<=row+2;i++) keep.add(i);
+  }
+  let result="";
+  for(let n=0;n<f.rows.length;n++){
+    if(solo>=0 && !f.rows[n][solo])continue;
+    if(solo<0 && compact && f.changes.length && !keep.has(n)) {
+      let j=n+1;
+      while(j<f.rows.length && !keep.has(j))j++;
+      if(j-n>2){result+=button("expand",`Show ${j-n} unchanged lines`,"","fold",n);n=j-1;continue;}
+    }
+    const row=f.rows[n], base=row[state.base], original=base?f.columns[state.base][base-1]:null;
+    result+=`<div class="row ${focus===n?"focus":""}" id="r${n}">`+row.map((num,i)=>{
+      if(solo>=0&&solo!==i)return "";
+      if(!num) return '<div class="cell gap"></div>';
+      const text=f.columns[i][num-1];
+      let style="";
+      if(i===state.base && row.some(k=>!k)) style="cut";
+      if(i!==state.base && text!==original) style=base?"edit":"add";
+      const number=i===state.target ? button(marked.has(num)?"line-notes":"line",String(num),"",marked.has(num)?"ln has":"ln",num,
+        (marked.has(num)?"Show comments on line ":"Comment on line ")+num):`<span class="ln">${num}</span>`;
+      return `<div class="cell ${solo>=0?"":style}">${number}<code>${solo>=0?esc(text):highlight(text,original)}</code></div>`;
+    }).join("")+"</div>";
+  }
+  return result||empty("Empty file");
+}
+function shortRef(s){
+  if (s.ref==="WORKTREE") return "Working tree";
+  return s.ref===s.revision ? s.revision.slice(0,8) : s.ref;
+}
+function drawPage(){
+  writeUrl();
+  const turn=++renderId;
+  toolbar();
+  if(tab!=="files") {
+    page.innerHTML='<div class="feed">'+(feed().map(card).join("")||empty("No matching discussions"))+'</div>';
+    page.scrollTop=0;return;
+  }
+  const f=current();
+  const heads=state.sources.map((s,i)=>solo>=0&&solo!==i?"":`<div class="source ${s.target?"target":s.base?"base":""}" title="${esc(s.path)} · ${esc(s.revision||s.ref)}"><span class="dot"></span>
+    <span class="ellipsis">${esc(s.name)}</span>${s.target?'<span class="info">Target</span>':s.base?'<span class="info">Base</span>':""}${push}<small class="ellipsis">${f.columns[i]?esc(shortRef(s)):"Absent"}</small>${state.sources.length>1&&f.columns[i]?button("solo","",solo===i?"close":"expand","",i,solo===i?"Show all sources":"Focus "+s.name):""}</div>`).join("");
+  page.innerHTML=`<div class="sheet n${solo>=0?1:state.sources.length}"><div class="headers">${heads}</div>${preview?'<div class="previews"></div>':lines(f)}</div>`;
+  page.scrollTop=0;
+  if(preview){
+    api("/details",{path:file}).then(({html})=>{
+      if(turn!==renderId)return;
+      const box=page.querySelector(".previews");
+      box.innerHTML=html.map((text,i)=>solo>=0&&solo!==i?"":`<article data-side="${i}">${text??empty("File absent")}</article>`).join("");
+      for(const link of box.querySelectorAll("a")){
+        const href=link.getAttribute("href");
+        if(/^https?:\/\//i.test(href)){link.target="_blank";link.rel="noopener noreferrer";continue;}
+        link.removeAttribute("href");
+        if (!href || href.startsWith("#")) continue;
+        const route = new URL(href,"http://review.local/"+file);
+        const dest=decodeURIComponent(route.pathname.slice(1)).replace(/^skills\//,"");
+        if(Object.hasOwn(state.files,dest)){
+          link.href="#"; link.onclick=e=>{e.preventDefault();go(dest);};
+        }
+      }
+    }).catch(e=>notice(e.message));
+  } else if(focus>=0) $("r"+focus)?.scrollIntoView({block:"start",inline:"nearest"});
+}
+function card(c) {
+  const f=finding(c.id), path=c.path;
+  const commits = c.commits || [];
+  const evidence = commits.length ? commits : [...(c.reply||"").matchAll(/\b[0-9a-f]{7,40}\b/g)].map(m=>m[0]).filter(h=>Object.keys(state.recent).some(k=>k.startsWith(h)));
+  const number = c.line ?? f?.line;
+  const caption = primaryPath(path)+(number?" · "+number:"");
+  const jump = Object.hasOwn(state.files,path) ? button("jump",esc(caption),"","path",c.id) : `<b>${esc(caption)}</b>`;
+  return `<div class="thread" id="thread-${esc(c.id)}">
+    <div class="flex">${c.rule_id?`<span class="pill">${esc(c.rule_id)}</span>`:""}${jump}
+    ${c.stale?'<small>Original line changed</small>':""}${c.status==="resolved"?'<small>Resolved</small>':""}</div>
+    ${f?`<p>${esc(f.message)}</p>`:""}
+    ${c.sr7_text && c.sr7_text.length>1?`<details ${f?"open":""}><summary>Source text</summary><blockquote>${esc(c.sr7_text)}</blockquote></details>`:""}
+    ${c.rule_id&&state.rules[c.rule_id]?`<details><summary>Review criterion</summary>${esc(state.rules[c.rule_id])}</details>`:""}
+    ${c.body?`<p>${esc(c.body)}</p>`:""}
+    ${c.reply?`<div class="reply"><b>Reply</b><p>${esc(c.reply)}</p></div>`:""}
+    <div class="flex">${button("edit",c.body?"Edit or reply":"Comment","chat","border",c.id)}
+    ${evidence.map(h=>button("commit",(commits.length?"":"Cited ")+esc(h.slice(0,9)),"link","",h,"View commit")).join("")}
+    ${push}<small>${esc(c.created?.slice(0,10))}</small></div></div>`;
+}
+function drawPanel(line=null) {
+  panel.hidden=!drawer;
+  if(!drawer)return;
+  const refs=drawer==="refs";
+  const content=refs ? (state.refs[file]||[]).map(([path,n,kind,text])=>
+    button("ref",`<b>${esc(primaryPath(path))}</b><small> · ${n} · ${kind}</small><p>${esc(text)}</p>`,"","jump",JSON.stringify([path,n]))).join("") :
+    notes(file).filter(c=>!line||c.line===line).map(card).join("");
+  panel.innerHTML=`<div class="flex"><b>${refs?"Incoming references":line?"Line "+line:"File discussions"}</b>${push}
+    ${refs?"":button("line","Comment","plus","",line||"")}${button("close","","close","","","Close panel")}</div>`+(content||empty(refs?"No incoming references":"Start a discussion"));
+  panel.scrollTop=0;
+}
+function dialog(title,body,cls=""){
+  modal.className=cls;
+  modal.innerHTML=`<div class="flex"><h2>${esc(title)}</h2>${push}${button("cancel","","close","","","Close")}</div>${body}`;
+  modal.showModal();
+}
+function edit(id,line){
+  const old=thread(id), f=finding(id), source=old||f;
+  const text=source?.sr7_text ?? (line ? current().columns[state.target][line-1] : "");
+  dialog(source?.rule_id?"Review "+source.rule_id:old?"Edit discussion":line?"Comment on line "+line:"Comment on file",
+    `<small>${esc(source?.path||file)}</small>${text?`<blockquote>${esc(text)}</blockquote>`:""}
+    <form><label>Comment<textarea name="body" required>${esc(old?.body)}</textarea></label>
+    <label>Reply<textarea name="reply" placeholder="What did we decide, and why?">${esc(old?.reply)}</textarea></label>
+    <label>Commits <small>Optional · space-separated hashes</small>
+    <input name="commits" list="commits" autocomplete="off" value="${esc((old?.commits||[]).join(" "))}"></label>
+    <datalist id="commits">${Object.entries(state.recent).map(([h,subject])=>`<option value="${esc(h.slice(0,10))}">${esc(subject)}</option>`).join("")}</datalist>
+    <div role="alert"></div><div class="flex">${old?button("delete","Delete","","danger",id):""}${push}
+    <select name="status" aria-label="Status">${options([["open","Open"],["resolved","Resolved"]],old?.status)}</select>
+    <button type="submit" class="primary">Save</button></div></form>`);
+  const form=modal.querySelector("form");
+  form.elements[old?"reply":"body"].focus();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const fields=Object.fromEntries(new FormData(form));
+    fields.commits=fields.commits.split(/[,\s]+/).filter(Boolean);
+    form.querySelector("[type=submit]").disabled=true;
+    try{
+      await save({action:"comment",path:file,line,id,etag:old?.etag,...fields});
+      modal.close();
+      notice("Discussion saved");
+    }catch(e){ form.querySelector('[role=alert]').textContent=e.message; }
+    finally{ form.querySelector("[type=submit]").disabled=false; }
+  };
+}
+async function save(data){
+  if(busy)throw Error("Wait for the current request to finish.");
+  busy=true;
+  try{
+    const top=page.scrollTop,side=panel.scrollTop;
+    Object.assign(state,await api("/change",{},{...data,version:state.version}));
+    draw();
+    page.scrollTop=top;panel.scrollTop=side;
+  }finally{busy=false;}
+}
+async function action(act,value){
+  switch(act){
+    case "menu":document.body.classList.toggle("menu");break;
+    case "solo":case "all-sides":solo=act==="all-sides"||solo===Number(value)?-1:Number(value);drawPage();break;
+    case "tab":openTab(value);break;
+    case "unread":unreviewed=!unreviewed;drawList();break;
+    case "file":go(value);break;
+    case "ref":go(...JSON.parse(value));break;
+    case "scroll":document.body.classList.remove("menu");$("thread-"+value)?.scrollIntoView({block:"start"});break;
+    case "jump":{const c=thread(value)||finding(value);go(c.path,c.line||finding(value)?.line);break;}
+    case "next":step(1);break;
+    case "prev":step(-1);break;
+    case "next-change":change(1);break;
+    case "prev-change":change(-1);break;
+    case "source":case "preview":preview=act==="preview";drawPage();break;
+    case "compact":compact=!compact;drawPage();break;
+    case "expand":compact=false;focus=Number(value);drawPage();break;
+    case "refs":case "notes":case "close":
+      drawer=drawer===act||act==="close"?"":act;toolbar();drawPanel();break;
+    case "line-notes":drawer="notes";toolbar();drawPanel(Number(value));break;
+    case "new":case "line":edit(null,Number(value)||null);break;
+    case "edit":edit(value);break;
+    case "delete":
+      if(confirm("Delete this discussion and its reply?")){
+        await save({action:"delete",id:value,etag:thread(value).etag});modal.close();
+      }
+      break;
+    case "cancel":modal.close();break;
+    case "commit":{
+      const {diff,truncated}=await api("/details",{commit:value});
+      dialog("Commit "+value.slice(0,10),"<pre>"+esc(diff)+(truncated?"\\n… truncated":"")+"</pre>","diff");break;
+    }
+    case "review":{
+      const after=visible[visible.indexOf(file)+1], checked=!read(file);
+      await save({action:"review",path:file,checked});
+      if(checked&&unreviewed&&after)go(after);
+      else notice(checked?"Reviewed this version":"Reopened for review");
+      break;
+    }
+  }
+}
+document.addEventListener("click", e=>{
+  const btn=e.target.closest("[data-act]");
+  if(btn)action(btn.dataset.act,btn.dataset.value).catch(e=>notice(e.message));
+});
+$("query").oninput=()=>{drawList();if(tab!=="files")drawPage();};
+$("profiles").onchange=e=>load(e.target.value);
+$("refresh").innerHTML=icon("refresh");
+$("refresh").onclick=()=>load(state?.name,true);
+$("search").firstElementChild.innerHTML=icon("find");
+$("export").onclick=()=>{
+  const a=document.createElement("a");
+  const clean=state.comments.map(({etag,line,...rest})=>rest);
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(clean,null,2)],{type:"application/json"}));
+  a.download="review-comments.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+};
+$("help").onclick=()=>dialog("Review shortcuts",`<p>Click a target line number to start a discussion. A filled number opens its comments.</p>
+  <p><kbd>/</kbd> Search files and text &nbsp; <kbd>j</kbd> <kbd>k</kbd> Next or previous file</p>
+  <p><kbd>n</kbd> <kbd>p</kbd> Next or previous block &nbsp; <kbd>v</kbd> Preview</p>
+  <p><kbd>r</kbd> Toggle reviewed &nbsp; <kbd>c</kbd> Comment &nbsp; <kbd>Esc</kbd> Close</p>
+  <p>Green marks additions. Yellow marks edits. Red marks lines absent from another source. Stripes indicate a gap.</p>
+  <p>Refresh reloads source snapshots and local review data. Comments stay local. No repository files are edited.</p>`);
+document.onkeydown=e=>{
+  if(e.key==="Escape"){drawer="";panel.hidden=true;document.body.classList.remove("menu");return;}
+  if(!state||modal.open||e.metaKey||e.altKey||e.ctrlKey||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
+  if(e.key==="/"){e.preventDefault();document.body.classList.add("menu");$("query").focus();}
+  if(e.key==="?")$("help").click();
+  const act={j:"next",k:"prev",n:"next-change",p:"prev-change",c:"new",r:"review",v:preview?"source":"preview"}[e.key];
+  if(tab==="files"&&act)action(act,"").catch(e=>notice(e.message));
+};
+load(params.get("profile"));

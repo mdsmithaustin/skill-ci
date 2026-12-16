@@ -108,6 +108,16 @@ def build_parser(identity: str) -> argparse.ArgumentParser:
         return subparser
 
     add_options(subcommand("lint", lint, "check frontmatter, links, sibling references, and retired text"), CheckOptions, LINT)
+    viewer = subcommand("review", review, "browse, compare and discuss skills from up to three sources locally")
+    viewer.add_argument("--config", type=Path, default=None, help="review profiles (default: .skill-review.toml)")
+    viewer.add_argument("--profile", default=None, help="named comparison")
+    viewer.add_argument("--repo", action="append", default=[], metavar="SOURCE=PATH", help="use a local Git mirror instead of fetching a source")
+    viewer.add_argument("--comments", type=Path, default=None, help="share a local viewer comments.json for the initial profile")
+    viewer.add_argument("--advisories", type=Path, default=None, help="read advisory JSON for the initial target")
+    viewer.add_argument("--state-dir", type=Path, default=None, help="private review data directory")
+    viewer.add_argument("--port", type=int, default=0, help="loopback port (default: automatic)")
+    viewer.add_argument("--open", action="store_true", default=False, help="open the local URL in your browser")
+    viewer.add_argument("--summary", action="store_true", default=False, help="check the comparison and exit without serving")
     package_parser = subcommand("package", check_package, "inspect package trees and optionally compare installed copies")
     add_options(package_parser, CheckOptions, ("skills_dir",))
     package_parser.add_argument("--compare-to", type=Path, default=None, metavar="DIR", help="installed skills directory")
@@ -154,6 +164,15 @@ def warn_about_shadowing() -> None:
         return
     for warning in harness.shadowing_warnings(project):
         print(f"skill-ci: warning: {warning}", file=sys.stderr)
+
+
+def review(namespace: argparse.Namespace) -> int:
+    from skill_ci.review import serve
+    try:
+        return serve(namespace)
+    except (ValueError, OSError) as error:
+        report(error)
+        return 2
 
 
 def lint(namespace: argparse.Namespace) -> int:

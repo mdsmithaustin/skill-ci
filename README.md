@@ -9,6 +9,10 @@ skill-ci is a command that uv installs from git. A repository names its skill-ci
 
 skill-ci is also a skill itself. In a repository that holds skills, tell your agent "activate skill-ci" and it sets the repository up by following `SKILL.md`.
 
+## Review skills locally
+
+Run `skill-ci review --open` to read a skills directory, or choose a named comparison with `skill-ci review --profile upstream --open`. The [review guide](docs/review.md) shows how to compare up to three directories, branches, tags or commits in one window, follow references, and keep comments, replies and commit evidence on your machine. No model or hosted review service is involved.
+
 ## Terms
 
 | Term | Meaning |
