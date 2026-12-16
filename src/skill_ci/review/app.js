@@ -69,13 +69,16 @@ async function load(name, refresh=false) {
       if (first) file = params.get("file");
       solo = -1;
     }
+    const candidates = Object.keys(state.files).filter(p=>state.files[p].columns[state.target]);
     if (!Object.hasOwn(state.files,file)) {
-      const candidates = Object.keys(state.files).filter(p=>state.files[p].columns[state.target]);
       file = candidates.filter(p=>state.files[p].changes.length && p.endsWith("/SKILL.md"))
         .sort((a,b)=>(state.refs[b]?.length||0)-(state.refs[a]?.length||0))[0]
-        || candidates.find(p=>state.files[p].changes.length) || candidates[0];
+        || candidates.find(p=>state.files[p].changes.length) || candidates[0] || Object.keys(state.files)[0] || "";
     }
-    if (first && current().kind==="missing") filter="all";
+    if (!candidates.length && tab==="files") {
+      filter="all";
+      if (state.comments.length) tab="chat";
+    } else if (first && current()?.kind==="missing") filter="all";
     focus = first && Number(params.get("line")) ? rowFor(+params.get("line")) : -1;
     if (first && params.get("mode")==="preview") preview=true;
     notice(refresh?"Snapshot refreshed":"");
@@ -86,10 +89,10 @@ async function load(name, refresh=false) {
     notice(e.message);
   } finally { busy=false; $("profiles").disabled=$("refresh").disabled=false; }
 }
-function rowFor(line) { return line ? current().rows.findIndex(r=>r[state.target]===line) : -1; }
+function rowFor(line) { return line && current() ? current().rows.findIndex(r=>r[state.target]===line) : -1; }
 function writeUrl() {
   const p=new URLSearchParams({profile:state.name,view:tab,file});
-  const line=current().rows[focus]?.[state.target];
+  const line=current()?.rows[focus]?.[state.target];
   if (line) p.set("line",line);
   if(preview)p.set("mode","preview");
   history.replaceState(null,"","?"+p);
@@ -156,7 +159,7 @@ function drawList() {
   $("list").innerHTML=html||empty("No matches");
 }
 function openTab(next) {
-  tab=next; filter=tab==="files"?"target":tab==="flag"?"current":"all";
+  tab=next; filter=tab==="files"&&current()?.kind!=="missing"?"target":tab==="flag"?"current":"all";
   $("query").value="";drawer="";unreviewed=false;draw();
 }
 function go(path,line) {
@@ -245,6 +248,12 @@ function shortRef(s){
 function drawPage(){
   writeUrl();
   const turn=++renderId;
+  if (tab==="files" && !current()) {
+    $("toolbar").textContent="Files";
+    $("actions").textContent="";
+    page.innerHTML=empty("No Markdown in this snapshot. Discussions are still available.");
+    return;
+  }
   toolbar();
   if(tab!=="files") {
     page.innerHTML='<div class="feed">'+(feed().map(card).join("")||empty("No matching discussions"))+'</div>';
@@ -415,6 +424,6 @@ document.onkeydown=e=>{
   if(e.key==="/"){e.preventDefault();document.body.classList.add("menu");$("query").focus();}
   if(e.key==="?")$("help").click();
   const act={j:"next",k:"prev",n:"next-change",p:"prev-change",c:"new",r:"review",v:preview?"source":"preview"}[e.key];
-  if(tab==="files"&&act)action(act,"").catch(e=>notice(e.message));
+  if(tab==="files"&&current()&&act)action(act,"").catch(e=>notice(e.message));
 };
 load(params.get("profile"));

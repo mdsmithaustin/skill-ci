@@ -1,4 +1,5 @@
 import json
+import os
 import random
 import subprocess
 import tempfile
@@ -10,10 +11,18 @@ from skill_ci.cli import build_parser
 from skill_ci.review import Workspace
 from skill_ci.review.comparison import align, anchor, preview, references
 from skill_ci.review.sources import Source, load, profiles
-from support import ENVIRONMENT, ISOLATED_GIT
+from skill_ci.review.settings import remote_key
+from support import ENVIRONMENT, ISOLATED_GIT, skill_ci
 
 
 class Comparison(unittest.TestCase):
+    def test_remote_key_ignores_transport_credentials_and_preserves_nonstandard_ports(self):
+        for url in ("git@github.com:Org/Repo.git", "ssh://git@github.com:22/org/repo",
+                    "https://user@github.com/Org/Repo.git/", "https://github.com/org/repo"):
+            self.assertEqual(remote_key(url), "github.com/org/repo")
+        self.assertEqual(remote_key("ssh://host:2222/Team/Repo.git"), "host:2222/Team/Repo")
+        self.assertIsNone(remote_key("/local/mirror"))
+
     def test_alignment_preserves_order_repetition_and_shared_insertions(self):
         columns = [["a", "x", "y", "z"], ["a", "z"], ["a", "y", "z"]]
         self.assertEqual(align(columns, 1), [[1, 1, 1], [2, None, None], [3, None, 2], [4, 2, 3]])
@@ -48,6 +57,8 @@ class Review(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        os.environ["XDG_CONFIG_HOME"] = str(self.root / ".private")
+        os.environ["XDG_STATE_HOME"] = str(self.root / ".state")
         self.config = self.root / ".skill-review.toml"
         self.path = self.root / "skills/demo/SKILL.md"
         self.path.parent.mkdir(parents=True)
@@ -84,6 +95,114 @@ target = true
         args = build_parser("test").parse_args(argv)
         args.loaded = None
         return Workspace(args, self.root)
+
+    def local(self, at, *options):
+        from contextlib import chdir
+        with chdir(at):
+            args = build_parser("test").parse_args(["review", *options])
+            args.loaded = None
+            return Workspace(args, self.root)
+
+    def test_automatic_comparison_and_private_storage(self):
+        self.config.unlink()
+        first = self.local(self.path.parent)
+        self.assertEqual(first.initial, "changes")
+        self.assertEqual([s.ref for s in first.profiles["changes"]], ["HEAD", "WORKTREE"])
+        current = first.sessions["changes"]
+        self.assertTrue(current.comment_file.is_relative_to(self.root / ".state"))
+        current.change(dict(version=current.version, path="demo/SKILL.md", action="comment", body="Keep this"))
+        other = first.load("browse")
+        self.assertEqual(other.discussions()[0]["body"], "Keep this")
+        self.assertNotEqual(current.review_file, other.review_file)
+        self.assertEqual(other.comment_file, current.comment_file)
+        with tempfile.TemporaryDirectory() as folder:
+            leaf = Path(folder) / "demo"
+            leaf.mkdir()
+            (leaf / "SKILL.md").write_text("Local")
+            self.assertEqual(self.local(leaf.parent).initial, "browse")
+
+    def test_worktrees_share_history_and_use_their_own_sources(self):
+        self.git("remote", "add", "origin", "git@github.com:org/repo.git")
+        home = self.root / ".private/skill-ci"
+        home.mkdir(parents=True)
+        self.config.rename(home / "fallback.toml")
+        (home / "review.toml").write_text("""
+[repositories."github.com/org/repo"]
+comments = "history.json"
+default = "two"
+fallback = "fallback.toml"
+""")
+        (home / "history.json").write_text("[]")
+        first = self.local(self.root).sessions["two"]
+        self.assertEqual(first.comment_file, home / "history.json")
+        self.path.write_text("A different target\n")
+        self.git("commit", "-qam", "Revised")
+        first = self.local(self.root).sessions["two"]
+        first.change(dict(version=first.version, path="demo/SKILL.md", action="comment", body="Shared",
+                          commits=[first.head], line=1))
+        with tempfile.TemporaryDirectory() as folder:
+            other = Path(folder) / "linked"
+            self.git("worktree", "add", "--quiet", "--detach", str(other), "before")
+            second = self.local(other / "skills").sessions["two"]
+            self.assertNotEqual(second.head, first.head)
+            self.assertEqual(second.docs["demo/SKILL.md"], "First\nTarget\n")
+            self.assertEqual(second.comment_file, first.comment_file)
+            shared = second.state()["comments"][0]
+            self.assertTrue(shared["stale"])
+            self.assertIn("Revised", second.details({"commit": first.head})["diff"])
+            second.change(dict(action="comment", version=second.version, id=shared["id"], etag=shared["etag"],
+                               body=shared["body"], reply="From sibling", commits=shared["commits"]))
+            self.assertEqual(first.discussions()[0]["reply"], "From sibling")
+            with self.assertRaises(ValueError):
+                second.change(dict(action="comment", version=second.version, body="New", path="demo/SKILL.md",
+                                   commits=[first.head]))
+            isolated = self.local(other, "--profile", "one", "--state-dir", str(self.root / "scratch"))
+            self.assertEqual(isolated.initial, "one")
+            self.assertEqual(isolated.sessions["one"].discussions(), [])
+
+    def test_script_only_branch_retains_discussions(self):
+        self.path.unlink()
+        self.path.with_name("main.py").write_text("pass")
+        comments = self.root / "history.json"
+        comments.write_text(json.dumps([dict(id="old", path="demo/SKILL.md", body="Keep", sr7_text="Old")]))
+        w = self.workspace("--comments", str(comments))
+        self.assertEqual(w.sessions["three"].files["demo/SKILL.md"]["kind"], "missing")
+        snap = w.load("one").snapshot()
+        self.assertEqual(snap["files"], {})
+        self.assertTrue(snap["comments"][0]["stale"])
+
+    def test_local_mirrors_and_command_line_precedence(self):
+        self.git("remote", "add", "origin", "https://github.com/org/repo.git")
+        home = self.root / ".private/skill-ci"
+        home.mkdir(parents=True)
+        (home / "review.toml").write_text("""
+[repositories."github.com/org/repo"]
+default = "two"
+[repositories."github.com/org/repo".mirrors]
+old = "../.."
+""")
+        self.config.write_text(self.config.read_text().replace('ref = "before"',
+                               'repo = "https://example.org/team/repo.git"\nref = "before"'))
+        self.assertEqual(self.local(self.root).profiles["two"][0].repo, self.root.as_uri())
+        with tempfile.TemporaryDirectory() as d:
+            w = self.local(self.root, "--repo", "old=" + d, "--profile", "one")
+            self.assertEqual(w.profiles["two"][0].repo, Path(d).resolve().as_uri())
+
+    def test_review_uses_the_installed_ui_even_with_an_unreachable_old_pin(self):
+        self.config.unlink()
+        for setting in ("", 'skills_dir = "skills"'):
+            (self.root / ".skill-ci.toml").write_text('version = "v1.0.0"\nsource = "./missing"\n' + setting)
+            result = skill_ci("review", "--summary", cwd=self.path.parent, env=dict(os.environ))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("changes: 1 file", result.stdout)
+            self.assertIn("Local discussion file:", result.stdout)
+
+    def test_first_working_tree_skill_can_be_reviewed_before_commit(self):
+        self.config.unlink()
+        self.git("rm", "--cached", "skills/demo/SKILL.md")
+        self.git("commit", "-qm", "Remove skill")
+        comparison = self.local(self.root).sessions["changes"]
+        self.assertEqual(comparison.files["demo/SKILL.md"]["kind"], "added")
 
     def test_profiles_and_revision_integrity(self):
         self.path.write_text("New\nFirst\nTarget\n")

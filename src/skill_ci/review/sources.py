@@ -27,7 +27,9 @@ class Source:
     target: bool
 
 
-def profiles(path: Path, overrides: list[str], skills_dir: str = "skills", *, required=False):
+def profiles(path: Path, overrides: list[str], skills_dir: str = "skills", *, required=False,
+             root: Path | None = None, mirrors: dict[str, str] | None = None):
+    root = root or path.parent
     if required or path.exists():
         data = tomllib.loads(files.read_regular_text(path))
         if set(data) != {"review"} or not isinstance(data["review"], dict):
@@ -35,16 +37,26 @@ def profiles(path: Path, overrides: list[str], skills_dir: str = "skills", *, re
         table = data["review"]
     else:
         table = {"sources": {"local": {"path": skills_dir}}, "browse": {"sources": ["local"]}}
+        if (root / ".git").exists():
+            try:
+                git(root, "rev-parse", "--verify", "HEAD^{commit}")
+            except ValueError:
+                pass  # A new repository has no commit to compare yet.
+            else:
+                table["sources"]["head"] = {"path": skills_dir, "ref": "HEAD"}
+                table["changes"] = {"sources": ["head", "local"]}
+                table["default"] = "changes"
     definitions = table.pop("sources", None)
     default = table.pop("default", next(iter(table), None))
     if not isinstance(definitions, dict) or not isinstance(default, str) or default not in table:
         raise ValueError("define review.sources and a valid default profile")
-    mirrors = {}
+    local_repos = {}
     for arg in overrides:
         key, _, local = arg.partition("=")
-        if key not in definitions or not local or key in mirrors:
+        if key not in definitions or not local or key in local_repos:
             raise ValueError("expected --repo SOURCE=PATH for a configured source, once per source")
-        mirrors[key] = str(Path(local).expanduser().resolve())
+        local_repos[key] = str(Path(local).expanduser().resolve())
+    local_repos = (mirrors or {}) | local_repos
     result = {}
     for name, profile in table.items():
         if not isinstance(profile, dict) or set(profile) != {"sources"}:
@@ -61,19 +73,19 @@ def profiles(path: Path, overrides: list[str], skills_dir: str = "skills", *, re
                 raise ValueError(f"{key}: invalid review source options")
             if any(type(definition.get(k, False)) is not bool for k in ("base", "target")):
                 raise ValueError(f"{key}: base and target must be booleans")
-            repo = config.parse_source(mirrors.get(key, definition.get("repo", ".")), path.parent)
+            repo = config.parse_source(local_repos.get(key, definition.get("repo", ".")), root)
             ref = definition.get("ref", "WORKTREE")
             if not isinstance(ref, str) or not re.fullmatch(r"[\w][\w./+-]*", ref) or ".." in ref:
                 raise ValueError(f"{key}: use WORKTREE, HEAD, a branch, a tag or a commit")
             if ref == "WORKTREE" and not repo.startswith("file:"):
                 raise ValueError(f"{key}: remote repositories require a Git ref")
-            root, agents = definition.get("path", "skills"), definition.get("agents")
-            for folder in [root] if agents is None else [root, agents]:
+            folder_path, agents = definition.get("path", "skills"), definition.get("agents")
+            for folder in [folder_path] if agents is None else [folder_path, agents]:
                 if (not isinstance(folder, str) or not folder or folder.startswith(("/", "-"))
                         or "\\" in folder or any(p in ("..", ".git") for p in PurePosixPath(folder).parts)):
                     raise ValueError(f"{key}: use repository-relative paths")
             target = definition.get("target", False) if explicit else key == keys[-1]
-            sources.append(Source(key, repo, ref, root, agents, definition.get("base", False), target))
+            sources.append(Source(key, repo, ref, folder_path, agents, definition.get("base", False), target))
         if sum(s.base for s in sources) > 1 or sum(s.target for s in sources) != 1 or any(s.target and s.base for s in sources):
             raise ValueError(f"{name}: choose one target and at most one distinct base")
         result[name] = sources
@@ -134,7 +146,7 @@ def read_worktree(repo: Path, roots: dict[str, str]):
         yield name.as_posix(), files.read_regular_text(path)
 
 
-def load(source: Source, cache: Path):
+def load(source: Source, cache: Path, *, allow_empty=False):
     local = source.repo.startswith("file:")
     if local:
         repo = Path(unquote(urlsplit(source.repo).path)).resolve()
@@ -165,6 +177,6 @@ def load(source: Source, cache: Path):
         if path in docs:
             raise ValueError(f"{source.name}: duplicate review path {path}")
         docs[path] = text
-    if not docs:
+    if not docs and not (allow_empty and local and (repo / source.path).is_dir()):
         raise ValueError(f"{source.name}: no Markdown files found under {source.path} at {source.ref}")
     return repo, revision, docs

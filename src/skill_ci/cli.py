@@ -32,8 +32,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         directory = working_directory()
         found = None if directory is None else config.find(directory)
         updating = arguments[:1] == ["update"]
-        loaded = None if found is None else config.read(found, ignore_unknown=updating)
-        announced = loaded is not None and not child and not updating
+        # The local review UI must also open worktrees pinned before review existed.
+        reviewing = arguments[:1] == ["review"]
+        loaded = None if found is None else config.read(found, ignore_unknown=updating or reviewing)
+        announced = loaded is not None and not child and not updating and not reviewing
         if announced:
             try:
                 resolved = pin.resolve(loaded.pin, pin.cache_directory(), datetime.now(UTC))
@@ -112,9 +114,9 @@ def build_parser(identity: str) -> argparse.ArgumentParser:
     viewer.add_argument("--config", type=Path, default=None, help="review profiles (default: .skill-review.toml)")
     viewer.add_argument("--profile", default=None, help="named comparison")
     viewer.add_argument("--repo", action="append", default=[], metavar="SOURCE=PATH", help="use a local Git mirror instead of fetching a source")
-    viewer.add_argument("--comments", type=Path, default=None, help="share a local viewer comments.json for the initial profile")
+    viewer.add_argument("--comments", type=Path, default=None, help="use an existing private discussion file")
     viewer.add_argument("--advisories", type=Path, default=None, help="read advisory JSON for the initial target")
-    viewer.add_argument("--state-dir", type=Path, default=None, help="private review data directory")
+    viewer.add_argument("--state-dir", type=Path, default=None, help="override private storage for this invocation")
     viewer.add_argument("--port", type=int, default=0, help="loopback port (default: automatic)")
     viewer.add_argument("--open", action="store_true", default=False, help="open the local URL in your browser")
     viewer.add_argument("--summary", action="store_true", default=False, help="check the comparison and exit without serving")

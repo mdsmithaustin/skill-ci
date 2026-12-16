@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .comparison import digest
 from .session import Session
-from .sources import profiles
+from .settings import resolve
 
 STATIC = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
           "/app.js": ("app.js", "text/javascript")}
@@ -18,16 +18,12 @@ STATIC = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/cs
 
 class Workspace:
     def __init__(self, args, cache):
-        directory = args.loaded.path.parent if args.loaded else Path.cwd()
-        path = args.config or directory / ".skill-review.toml"
-        default, self.profiles = profiles(path, args.repo, str(getattr(args, "skills_dir", "skills")),
-                                          required=args.config is not None)
-        self.initial = args.profile or default
-        if self.initial not in self.profiles:
-            raise ValueError("Choose a profile from " + ", ".join(self.profiles))
-        self.root = args.state_dir or Path.home() / ".local/state/skill-ci/reviews" / digest(str(path.resolve()))[:20]
-        self.comments = args.comments
-        self.advisories = args.advisories
+        settings = resolve(args)
+        self.profiles = settings.profiles
+        self.initial = settings.initial
+        self.root = settings.state
+        self.comments = settings.comments
+        self.advisories = settings.advisories
         self.cache = cache
         self.sessions = {}
         self.load(self.initial)
@@ -108,7 +104,10 @@ def serve(args):
     with tempfile.TemporaryDirectory(prefix="skill-review-") as cache:
         workspace = Workspace(args, Path(cache))
         session = workspace.sessions[workspace.initial]
-        print(f"{session.name}: {len(session.files)} files, {len(session.discussions())} discussions, {len(session.findings)} advisories")
+        counts = [(len(session.files), "file", "files"), (len(session.discussions()), "discussion", "discussions"),
+                  (len(session.findings), "advisory", "advisories")]
+        print(f"{session.name}: " + ", ".join(f"{n} {single if n == 1 else plural}" for n, single, plural in counts))
+        print(f"Local discussion file: {session.comment_file}")
         for source in session.sources:
             print(f"  {source['name']} · {source['ref']} · {(source['revision'] or 'local')[:10]}")
         if args.summary:

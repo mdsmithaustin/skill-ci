@@ -5,13 +5,13 @@ skill-ci tests Agent Skills. A skill is a directory with a `SKILL.md` file that 
 - **Free checks.** `skill-ci check` lints each `SKILL.md`, finds broken links, rejects personal data, and validates the test-case files. No model is called. Run it from a terminal, a git hook, no-mistakes, or any CI service. `skill-ci init` writes a GitHub Actions workflow that runs it on each pull request and on each push to the default branch.
 - **Paid checks on your machine.** `skill-ci trigger` and `skill-ci run` run Claude and Codex on test prompts. One checks whether the skill loads when it should. The other runs each prompt with and without the skill and grades whether the skill helped. They use your own logins and spend model budget. They never run in CI.
 
-skill-ci is a command that uv installs from git. A repository names its skill-ci version once, in `.skill-ci.toml`, and every place that runs skill-ci runs that version. skill-ci does not have its own test runner. It installs [`skill-eval-harness-ext`](https://github.com/mdsmithaustin/skill-eval-harness), a fork of skill-eval-harness, at the commit that its own `pyproject.toml` pins, and runs that. `DECISIONS.md` explains why, and when to stop using the fork.
+skill-ci is a command that uv installs from git. A repository names its skill-ci version once, in `.skill-ci.toml`, and checks and evaluations use that version everywhere. The local review viewer runs in the installed launcher. skill-ci does not have its own test runner. It installs [`skill-eval-harness-ext`](https://github.com/mdsmithaustin/skill-eval-harness), a fork of skill-eval-harness, at the commit that its own `pyproject.toml` pins, and runs that. `DECISIONS.md` explains why, and when to stop using the fork.
 
 skill-ci is also a skill itself. In a repository that holds skills, tell your agent "activate skill-ci" and it sets the repository up by following `SKILL.md`.
 
 ## Review skills locally
 
-Run `skill-ci review --open` to read a skills directory, or choose a named comparison with `skill-ci review --profile upstream --open`. The [review guide](docs/review.md) shows how to compare up to three directories, branches, tags or commits in one window, follow references, and keep comments, replies and commit evidence on your machine. No model or hosted review service is involved.
+Run `skill-ci review --open` to compare HEAD with the current working tree or browse a plain skills directory. Choose a named comparison with `skill-ci review --profile upstream --open`. The [review guide](docs/review.md) shows how to compare up to three directories, branches, tags or commits in one window, follow references, and keep comments, replies and commit evidence on your machine. No model or hosted review service is involved.
 
 ## Terms
 
@@ -234,7 +234,7 @@ Use the `source` from your `.skill-ci.toml`. The first command installs uv. The 
 
 ## The `.skill-ci.toml` file
 
-A repository names its skill-ci version once, in `.skill-ci.toml` at its root. Every place that runs skill-ci runs that version, whether it starts in your terminal, lefthook, mise, no-mistakes, or CI. [How skill-ci is distributed](DECISIONS.md#how-skill-ci-is-distributed) gives the reasons. An example:
+A repository names its skill-ci version once, in `.skill-ci.toml` at its root. Checks and evaluations run that version, whether started in your terminal, lefthook, mise, no-mistakes, or CI. [How skill-ci is distributed](DECISIONS.md#how-skill-ci-is-distributed) gives the reasons. An example:
 
 ```toml
 version = "v1.0.0"

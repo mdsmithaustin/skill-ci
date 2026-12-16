@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
 import uuid
 from datetime import UTC, datetime
@@ -26,7 +28,11 @@ class Session:
         self.target = next(i for i, s in enumerate(selected) if s.target)
         self.base = next((i for i, s in enumerate(selected) if s.base),
                          1 if len(selected) == 3 else 1 - self.target if len(selected) == 2 else 0)
-        trees = [sources.load(s, cache) for s in selected]
+        self.comment_file = comments or directory / "comments.json"
+        history = self.comment_file.is_file()
+        trees = [sources.load(s, cache, allow_empty=history or len(selected) > 1) for s in selected]
+        if not history and not any(docs for _, _, docs in trees):
+            raise ValueError("The comparison contains no Markdown files.")
         self.sources = [dict(name=s.name, ref=s.ref, revision=revision, path=s.path, base=s.base,
                              target=s.target) for s, (_, revision, _) in zip(selected, trees)]
         self.repo, self.head, self.docs = trees[self.target]
@@ -34,7 +40,6 @@ class Session:
         self.files = compare(self.documents, self.target, self.base)
         self.refs = references(self.docs)
         self.legacy = comments.parent if comments and (comments.parent / "raw/rows").is_dir() else None
-        self.comment_file = comments or directory / "comments.json"
         self.review_file = directory / "reviewed.json"
         if advisories is not None and not advisories.exists():
             raise ValueError("advisory snapshot not found")
@@ -81,12 +86,13 @@ class Session:
                     files=self.files, refs=self.refs, findings=self.findings, rules=self.rules, scanHead=self.scan_head,
                     recent=self.recent, **self.state())
 
-    def commit(self, value):
+    def commit(self, value, linked=()):
         if not self.head or not isinstance(value, str) or not re.fullmatch("[0-9a-fA-F]{7,40}", value):
             raise ValueError("Enter at least seven characters of a target commit hash.")
         try:
             full = sources.git(self.repo, "rev-parse", "--verify", value + "^{commit}").decode().strip()
-            sources.git(self.repo, "merge-base", "--is-ancestor", full, self.head)
+            if full not in linked:
+                sources.git(self.repo, "merge-base", "--is-ancestor", full, self.head)
         except ValueError:
             raise ValueError("Commit missing or outside the target history. Refresh after committing.") from None
         return full
@@ -94,6 +100,17 @@ class Session:
     def change(self, data):
         if data.get("version") != self.version:
             raise ValueError("Snapshot changed. Reload before saving.")
+        # Atomic writes replace the file inode. Lock its parent across the read and update.
+        parent = (self.review_file if data.get("action") == "review" else self.comment_file).parent
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(parent, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return self._change(data)
+        finally:
+            os.close(fd)
+
+    def _change(self, data):
         path = data.get("path")
         if data.get("action") == "review":
             if path not in self.files:
@@ -149,8 +166,9 @@ class Session:
             status = data.get("status", "open")
             if status not in ("open", "resolved"):
                 raise ValueError("Unknown comment status")
+            linked = item.get("commits", [])
             item.update(body=body.strip(), reply=reply.strip(), updated=now, status=status,
-                        commits=list(dict.fromkeys(self.commit(h) for h in hashes)))
+                        commits=list(dict.fromkeys(h if h in linked else self.commit(h) for h in hashes)))
             if not existing:
                 item["created"] = now
                 entries.append(item)
@@ -161,7 +179,8 @@ class Session:
 
     def details(self, query):
         if "commit" in query:
-            sha = self.commit(query["commit"])
+            linked = {sha for item in self.discussions() for sha in item.get("commits", [])}
+            sha = self.commit(query["commit"], linked)
             diff = sources.git(self.repo, "show", "--no-ext-diff", "--no-textconv", "--format=short", sha)
             return {"diff": diff[:200000].decode(errors="replace"), "truncated": len(diff) > 200000}
         path = query.get("path")

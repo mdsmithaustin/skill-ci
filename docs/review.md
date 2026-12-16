@@ -1,12 +1,16 @@
 # Review skills locally
 
-Run `skill-ci review --open` from the root of a repository with a `skills/` directory. Without `--open`, the command prints a loopback URL. Use `--summary` to check the selection and exit. Stop a running viewer with Ctrl+C.
+Run `skill-ci review` from a repository or any of its worktrees. The command prints the active profile, private discussion file and loopback URL. Add `--open` to open your browser, or `--summary` to check the selection and exit. Stop a running viewer with Ctrl+C.
+
+With no review configuration, Git repositories compare HEAD with the current working tree. The **browse** profile shows just the working files. New repositories without a first commit and ordinary skill directories start in **browse**. The viewer uses the repository's `skills_dir` when configured and otherwise looks under `skills/`. A plain directory containing a skill or skill folders also works. A script-only worktree with existing history can still open **Discussions**.
+
+Review runs in the installed launcher so it can open older worktrees with pre-viewer pins. Repository checks and evaluations still use the pinned version.
 
 The viewer compares Markdown files at matching relative paths. Reading Git objects leaves your current checkout, branches and index alone. Use **Refresh** after editing a file, committing or regenerating an advisory snapshot. A browser reload reads the active snapshot. Switching profiles changes the comparison without restarting the server.
 
 ## Choose up to three sources
 
-Place a separate `.skill-review.toml` next to `.skill-ci.toml` or in the current directory. An explicit `--config PATH` also works when the viewer runs from another directory. Use a skill-ci build containing the review command. Older pinned releases do not have it.
+Place a separate `.skill-review.toml` next to `.skill-ci.toml` or at the repository root. An explicit `--config PATH` also works when the viewer runs from another directory.
 
 ```toml
 [review]
@@ -52,6 +56,25 @@ Use the profile picker or pass `--profile browse`, `--profile changes` or `--pro
 
 The viewer reads regular UTF-8 Markdown files up to 2 MiB each. It skips symlinks and node_modules. Resolve a remote using a temporary shallow Git fetch, or use `--repo upstream=../my-local-mirror` to read the same ref from a local clone. Repeat `--repo` for each mirror. Local paths stay out of shared profiles. Only the history present in a source is available for commit inspection. Use a local clone for deeper history.
 
+## Share private discussions across worktrees
+
+By default, the viewer stores `comments.json` under `~/.local/state/skill-ci/reviews/<repository-key>/`. Each profile has its own reviewed-file record. The key is a hash of the normalized Git origin, so SSH and HTTPS checkouts of the same remote share discussions. Without an origin, the viewer falls back to the common Git directory or the local folder. Configure a separate `--state-dir` to isolate an experiment. That flag replaces the private history selection unless you also supply `--comments`.
+
+For existing history, create `~/.config/skill-ci/review.toml` once on your machine. The following example uses the same source and profile names as the shared configuration above. All fields are optional. The viewer honors `XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
+
+```toml
+[repositories."github.com/team/project"]
+default = "upstream"
+comments = "~/reviews/project/comments.json"
+advisories = "~/reviews/project/advisories.json"
+fallback = "project-profiles.toml"
+
+[repositories."github.com/team/project".mirrors]
+upstream = "~/src/team-skills"
+```
+
+Use an existing comments file for the private mapping. A missing configured file raises an error to prevent a silent split in the history. Paths in the private mapping resolve relative to that file. The fallback is a local copy of the shared profile file for older branches where it does not exist. Relative repository paths **inside the fallback** resolve against the active checkout, so the target follows the current worktree. The current checkout's own profile file wins over the fallback. Explicit CLI options override the private settings.
+
 ## Read a change
 
 - Search by path or text with `/`. Filter by file status, comments or review progress. Use `j` and `k` for files, and `n` and `p` for changed blocks.
@@ -67,7 +90,7 @@ The viewer reads regular UTF-8 Markdown files up to 2 MiB each. It skips symlink
 skill-ci review --profile upstream --comments /path/to/comments.json --advisories /path/to/advisories.json
 ```
 
-An explicit comments file is a shared read/write store. Use a copy for experiments. The viewer accepts the Bench three-way comment array, preserves unrelated fields and checks for stale edits to the same discussion. Avoid simultaneous writes from other programs. The legacy viewer's reviewed marks are used as initial hints only when the target text still matches. New marks and default comments live under `~/.local/state/skill-ci/reviews/`, scoped by config and profile. Override the root with `--state-dir`. Profiles with the same target share the explicit comments and advisory files.
+An explicit comments file is a shared read/write store. The viewer accepts the Bench three-way comment array, preserves unrelated fields and checks for stale edits to the same discussion. Local viewer sessions coordinate updates. Avoid simultaneous writes from other programs. The legacy viewer's reviewed marks are initial hints only when the target text still matches. Profiles with the same target share the explicit comments and advisory files. Previously linked commits remain inspectable from sibling branches if the local repository has the objects. New links must be reachable from the selected target.
 
 The advisory input is a read-only snapshot. The tool never runs a repository-provided scanner from the config. Each finding needs a stable unique ID, a rule ID and a path in the viewer. An optional `head` identifies the scanned commit. The viewer cannot infer whether uncommitted edits have changed since the scan. Regenerate after those edits.
 
