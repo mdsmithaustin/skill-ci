@@ -56,7 +56,7 @@ def warn(loaded: config.Config | None, skills_dir: Path | None, fast: bool) -> N
     try:
         settings = resolve(loaded, skills_dir)
         target = next(s for s in settings.profiles[settings.initial] if s.target)
-        if target.repo != settings.root.as_uri():
+        if target.local_repo() != settings.root:
             return
         counts = Counter(row["path"] for row in read_discussions(settings.comments)
                          if row.get("status", "open") == "open" and row["body"].strip())

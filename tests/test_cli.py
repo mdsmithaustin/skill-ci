@@ -666,6 +666,17 @@ class ReviewWarningTests(ConsumerTestCase):
                 self.assertNotIn("Private wording", result.stdout + result.stderr)
                 self.assertNotIn("private.json", result.stdout + result.stderr)
 
+    def test_review_target_file_uri_must_resolve_to_this_checkout(self) -> None:
+        """OC-1. add a non-blocking warning for open comments on changed files when the review history is available, and stay silent when it isn't."""
+        self.history.write_text(json.dumps([self.comment]))
+        for target, count in [(self.root, 1), (self.root.parent, 0)]:
+            with self.subTest(target=target):
+                write(self.root / ".skill-review.toml",
+                      f'[review.browse]\nsources = ["local"]\n[review.sources.local]\nrepo = "{target.as_uri()}/"\n')
+                result = skill_ci("check", cwd=self.root, env=self.env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.count("skills/demo/SKILL.md: 1 open review comment"), count)
+
     def test_no_matching_or_usable_history_is_silent(self) -> None:
         """OC-3, OC-4, OC-5, OC-12. add a non-blocking warning for open comments on changed files when the review history is available, and stay silent when it isn't."""
         closed = dict(self.comment, status="resolved")

@@ -26,6 +26,11 @@ class Source:
     base: bool
     target: bool
 
+    def local_repo(self) -> Path | None:
+        if not self.repo.startswith("file:"):
+            return None
+        return Path(unquote(urlsplit(self.repo).path)).resolve()
+
     def roots(self) -> dict[str, str]:
         roots = {str(PurePosixPath(self.path)): ""}
         if self.agents:
@@ -159,9 +164,9 @@ def read_worktree(repo: Path, roots: dict[str, str]):
 
 
 def load(source: Source, cache: Path, *, allow_empty=False, previous=None):
-    local = source.repo.startswith("file:")
+    repo = source.local_repo()
+    local = repo is not None
     if local:
-        repo = Path(unquote(urlsplit(source.repo).path)).resolve()
         if not repo.is_dir():
             raise ValueError(f"{source.name}: no such repository directory")
         ref = source.ref
