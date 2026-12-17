@@ -262,6 +262,44 @@ old = "../.."
         self.assertNotIn("demo/added.md", w.request("/reload", {}, {})["files"])
         self.assertEqual(w.request("/snapshot", {}, None)["comments"][0]["body"], "Preserve this")
 
+    def test_reload_reuses_immutable_evidence_but_rechecks_worktree_and_decisions(self):
+        from skill_ci.review import sources
+
+        self.path.write_text("First\nRevised\n")
+        self.git("commit", "-qam", "Revise")
+        commit = self.git("rev-parse", "HEAD")
+        item = dict(id="entry", path="demo/SKILL.md", body="Check", reply="Done", commits=[commit],
+                    sr7_text="Target", sr7_line=2)
+        comments = self.root / "comments.json"
+        comments.write_text(json.dumps([item]))
+        w = self.workspace("--comments", str(comments))
+        original = w.request("/snapshot", {}, None)
+        self.assertEqual(original["candidates"][0]["stage"], "design")
+        with patch.object(sources, "read_tree", wraps=sources.read_tree) as trees, \
+                patch("skill_ci.review.candidates.git", wraps=sources.git) as evidence:
+            same = w.request("/reload", {}, {})
+            self.assertEqual(original, same)
+            item["reply"] = "Clarification"
+            comments.write_text(json.dumps([item]))
+            self.path.write_text("Working tree\nRevised\n")
+            changed = w.request("/reload", {}, {})
+            self.assertEqual(changed["files"][item["path"]]["columns"][-1][0], "Working tree")
+            self.assertEqual(changed["candidates"][0]["reply"], item["reply"])
+            trees.assert_not_called()
+            evidence.assert_not_called()
+        self.path.write_text("Working tree\nSuperseded\n")
+        self.git("commit", "-qam", "Supersede")
+        self.assertEqual(w.request("/reload", {}, {})["candidates"], [])
+
+    def test_review_mark_returns_only_reviewed_paths_and_preserves_notes(self):
+        w = self.workspace()
+        snap = w.request("/snapshot", {}, None)
+        path = "demo/SKILL.md"
+        w.request("/change", {}, dict(action="comment", version=snap["version"], body="Note", path=path))
+        delta = w.request("/change", {}, dict(action="review", version=snap["version"], path=path, checked=True))
+        self.assertEqual(delta, {"reviewed": [path]})
+        self.assertEqual(w.request("/snapshot", {}, None)["comments"][0]["body"], "Note")
+
     def test_isolated_remote_fetch_and_mirror_override(self):
         from skill_ci.review import sources
         real_git = sources.git

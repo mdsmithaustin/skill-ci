@@ -256,3 +256,5 @@ li>.preview-add,li>.review-block>.preview-add{left:-49px}
 .preview-note .reply{margin:7px 0 0;padding:6px 9px}
 .file-notes{padding:8px 0}
 dialog [name=sourceLine]{display:block;width:100%;margin-top:6px}
+
+.feed>.thread{content-visibility:auto;contain-intrinsic-block-size:auto 240px}

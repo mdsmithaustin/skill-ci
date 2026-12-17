@@ -146,7 +146,7 @@ def read_worktree(repo: Path, roots: dict[str, str]):
         yield name.as_posix(), files.read_regular_text(path)
 
 
-def load(source: Source, cache: Path, *, allow_empty=False):
+def load(source: Source, cache: Path, *, allow_empty=False, previous=None):
     local = source.repo.startswith("file:")
     if local:
         repo = Path(unquote(urlsplit(source.repo).path)).resolve()
@@ -169,6 +169,8 @@ def load(source: Source, cache: Path, *, allow_empty=False):
         except ValueError:
             if ref != "WORKTREE":
                 raise ValueError(f"{source.name}: cannot resolve {ref}") from None
+    if local and ref != "WORKTREE" and previous and previous[0] == revision:
+        return repo, revision, previous[1]
     pairs = read_worktree(repo, roots) if ref == "WORKTREE" else read_tree(repo, revision, roots)
     docs = {}
     for name, text in pairs:

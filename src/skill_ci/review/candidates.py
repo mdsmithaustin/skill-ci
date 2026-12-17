@@ -88,8 +88,9 @@ class Report:
 
     def queue(self):
         rows = []
+        saved = {p.stem for p in self.session.adoptions.glob("*.json") if p.is_file()}
         for ident, item in reversed(self.threads.items()):
-            if not item.get("commits") and not rule_file(self.session, ident).is_file():
+            if not item.get("commits") and (not saved or digest(ident) not in saved):
                 continue
             row = self.one(ident)
             if row["stage"] in ("eligible", "design", "approved", "adopted", "rejected", "revisit"):

@@ -23,7 +23,7 @@ def write(path, data):
 
 
 class Session:
-    def __init__(self, name, selected, directory, cache, comments=None, advisories=None):
+    def __init__(self, name, selected, directory, cache, comments=None, advisories=None, previous=None):
         self.name = name
         self.target = next(i for i, s in enumerate(selected) if s.target)
         self.source = selected[self.target]
@@ -32,15 +32,20 @@ class Session:
                          1 if len(selected) == 3 else 1 - self.target if len(selected) == 2 else 0)
         self.comment_file = comments or directory / "comments.json"
         history = self.comment_file.is_file()
-        trees = [sources.load(s, cache, allow_empty=history or len(selected) > 1) for s in selected]
+        trees = [sources.load(s, cache, allow_empty=history or len(selected) > 1,
+                              previous=(previous.sources[i]["revision"], previous.documents[i]) if previous else None)
+                 for i, s in enumerate(selected)]
         if not history and not any(docs for _, _, docs in trees):
             raise ValueError("The comparison contains no Markdown files.")
         self.sources = [dict(name=s.name, ref=s.ref, revision=revision, path=s.path, base=s.base,
                              target=s.target) for s, (_, revision, _) in zip(selected, trees)]
         self.repo, self.head, self.docs = trees[self.target]
         self.documents = [t[2] for t in trees]
-        self.files = compare(self.documents, self.target, self.base)
-        self.refs = references(self.docs)
+        if previous and self.documents == previous.documents:
+            self.files, self.refs = previous.files, previous.refs
+        else:
+            self.files = compare(self.documents, self.target, self.base)
+            self.refs = references(self.docs)
         self.legacy = comments.parent if comments and (comments.parent / "raw/rows").is_dir() else None
         self.review_file = directory / "reviewed.json"
         if advisories is not None and not advisories.exists():
@@ -51,6 +56,11 @@ class Session:
         self.scan_head = report.get("head")
         self.scan_findings = [self.locate(issue) for issue in report.get("findings", [])]
         self.git_cache = {}, {}, {}
+        if previous and self.head and self.head == previous.head and self.repo == previous.repo:
+            commits, patches, lines = previous.git_cache
+            # Retry unavailable objects and re-resolve abbreviated names on rebuild.
+            self.git_cache = ({ref: sha for ref, sha in commits.items() if ref == sha},
+                              patches, {name: text for name, text in lines.items() if text})
         self.refresh_warnings()
         self.recent = {}
         if self.head:
@@ -62,8 +72,10 @@ class Session:
         callers = {source for source, _, kind, _ in self.refs.get(path, []) if kind in ("link", "skill", "path")}
         return {name: digest(self.docs[name]) for name in sorted(callers | {path}) if name in self.docs}
 
-    def refresh_warnings(self):
-        decisions = {c["id"]: c for c in self.discussions() if c.get("exception") and c.get("status") == "resolved"}
+    def refresh_warnings(self, entries=None):
+        if entries is None:
+            entries = self.discussions()
+        decisions = {c["id"]: c for c in entries if c.get("exception") and c.get("status") == "resolved"}
         self.findings, self.exceptions = [], []
         for issue in self.scan_findings:
             item = decisions.get(issue["id"])
@@ -101,15 +113,19 @@ class Session:
             raise ValueError("expected an array of viewer comments")
         return data
 
-    def state(self):
-        marked = self.marks()
+    def state(self, entries=None):
+        if entries is None:
+            entries = self.discussions()
         comments = []
-        for item in self.discussions():
+        for item in entries:
             path = item["path"]
-            lines = self.docs.get(path, "").splitlines()
+            lines = (self.files[path]["columns"][self.target] or []) if path in self.files else []
             line, stale = anchor(item, lines)
             comments.append({**item, "line": line, "stale": stale, "etag": digest(repr(item))})
-        return dict(comments=comments, reviewed=[p for p, f in self.files.items() if marked.get(p) == f["fingerprint"]])
+        return dict(comments=comments, reviewed=self.reviewed(self.marks()))
+
+    def reviewed(self, marked):
+        return [p for p, f in self.files.items() if marked.get(p) == f["fingerprint"]]
 
     def marks(self):
         if self.review_file.exists() or not self.legacy:
@@ -167,7 +183,7 @@ class Session:
             else:
                 marks.pop(path, None)
             write(self.review_file, marks)
-            return self.state()
+            return dict(reviewed=self.reviewed(marks))
         entries = self.discussions()
         ident = data.get("id")
         existing = next((c for c in entries if c["id"] == ident), None)
@@ -259,11 +275,13 @@ class Session:
         else:
             raise ValueError("Unknown action")
         write(self.comment_file, entries)
-        return self.review_state()
+        return self.review_state(entries)
 
-    def review_state(self):
-        self.refresh_warnings()
-        return dict(findings=self.findings, exceptions=self.exceptions, version=self.version, **self.state())
+    def review_state(self, entries=None):
+        if entries is None:
+            entries = self.discussions()
+        self.refresh_warnings(entries)
+        return dict(findings=self.findings, exceptions=self.exceptions, version=self.version, **self.state(entries))
 
     def details(self, query):
         if "commit" in query:

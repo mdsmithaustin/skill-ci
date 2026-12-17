@@ -36,7 +36,7 @@ class Workspace:
         original = next(s for s in self.profiles[self.initial] if s.target)
         session = Session(name, self.profiles[name], self.root / digest(name)[:16], self.cache,
                           self.comments if target == original else None,
-                          self.advisories if target == original else None)
+                          self.advisories if target == original else None, previous=self.sessions.get(name))
         self.sessions[name] = session
         return session
 

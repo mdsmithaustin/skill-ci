@@ -31,14 +31,31 @@ let selectedCandidate=params.get("candidate");
 let visible = [], focus = -1, drawer = "", panelLine = null, renderId = 0, timer, busy = false, solo = -1;
 const page = $("page"), panel = $("panel"), modal = $("modal");
 const push = '<span class="push"></span>';
-const read = path => state.reviewed.includes(path);
+let byId, byPath, issues, issuesByPath, reviewed, feedRows;
+const previews=new Map(), searchText=new Map();
+function groupByPath(rows){
+  const grouped=new Map();
+  for(const row of rows){
+    if(!grouped.has(row.path))grouped.set(row.path,[]);
+    grouped.get(row.path).push(row);
+  }
+  return grouped;
+}
+function indexReview(){
+  reviewed=new Set(state.reviewed);
+  byId=new Map(state.comments.map(c=>[c.id,c]));
+  issues=new Map(state.findings.map(f=>[f.id,f]));
+  byPath=groupByPath(state.comments);
+  issuesByPath=groupByPath(state.findings);
+}
+const read = path => reviewed.has(path);
 const current = () => state.files[file];
-const notes = path => state.comments.filter(c => c.path === path);
-const finding = id => state.findings.find(f => f.id === id);
+const notes = path => byPath.get(path)||[];
+const finding = id => issues.get(id);
 const exception = id => state.exceptions?.find(f => f.id === id);
 const resolved = c => c.exception && c.status==="resolved" && !finding(c.id);
-const thread = id => state.comments.find(c => c.id === id);
-const warnings = path => state.findings.filter(f => f.path === path);
+const thread = id => byId.get(id);
+const warnings = path => issuesByPath.get(path)||[];
 const reviewItems = path => [...warnings(path), ...notes(path).filter(c=>!finding(c.id))];
 const decisionMatches = (f,d) => !f.changed_sources && d && JSON.stringify(d.recommendation)===JSON.stringify(f.recommendation);
 const verdict = d => d.edited_text?"Accepted with edits":d.choice==="accept"?"Accepted":"Declined";
@@ -72,6 +89,11 @@ async function load(name, refresh=false) {
     const selected=refresh && panelLine && reviewItems(file).find(item=>item.line===panelLine);
     const next = await api(rebuild?"/reload":"/snapshot",{profile:name},rebuild?{}:undefined);
     state = next;
+    if(!refresh)previews.clear();
+    for(const path of previews.keys()){
+      if(oldFiles[path]?.fingerprint!==state.files[path]?.fingerprint)previews.delete(path);
+    }
+    searchText.clear();indexReview();
     $("profiles").innerHTML = options(state.profiles.map(p=>[p,p]),state.name);
     if (!refresh) {
       filter = state.sources.length===1 ? "all" : "target";
@@ -129,7 +151,8 @@ function writeUrl() {
   const line=advisory?.line||current()?.rows[focus]?.[state.target];
   if (line) p.set("line",line);
   if(preview)p.set("mode","preview");
-  history.replaceState(null,"","?"+p);
+  const search="?"+p;
+  if(location.search!==search)history.replaceState(null,"",search);
   document.title=(tab==="files"?file:"Skill review")+" · "+state.name;
 }
 const sides = () => state.sources.map((s,i)=>i).filter(i=>i!==state.base);
@@ -160,9 +183,12 @@ function fileMatches(p) {
   if (filter==="noted" && !notes(p).length) return false;
   if (filter==="flagged" && !warnings(p).length) return false;
   if (["added","missing","same"].includes(filter) && f.kind!==filter) return false;
-  return !q || p.toLowerCase().includes(q) || f.columns.some(col=>col?.some(line=>line.toLowerCase().includes(q)));
+  if(!q)return true;
+  if(!searchText.has(p))searchText.set(p,[p,...f.columns.map(col=>col?.join("\n"))].join("\n").toLowerCase());
+  return searchText.get(p).includes(q);
 }
 function feed() {
+  const term=query();
   const rows=tab==="chat" ? [...state.comments].reverse() : [
     ...state.findings.map(f=>({...thread(f.id),...f,commits:thread(f.id)?.commits})),
     ...state.comments.filter(c=>c.rule_id && !finding(c.id))];
@@ -172,8 +198,8 @@ function feed() {
     if (filter==="past" && (finding(c.id)||resolved(c))) return false;
     if (filter==="undecided" && (!finding(c.id)||decisionMatches(c,c.decision))) return false;
     if (filter==="replied" && !c.reply || filter==="waiting" && c.reply || filter==="linked" && !c.commits?.length || filter==="stale" && !c.stale) return false;
-    return [c.path,c.rule_id,c.body,c.message,c.reply,c.id,c.recommendation?.summary,c.recommendation?.after,
-      c.sr7_text,c.decision?.choice,c.decision?.edited_text,...(c.commits||[])].join(" ").toLowerCase().includes(query());
+    return !term || [c.path,c.rule_id,c.body,c.message,c.reply,c.id,c.recommendation?.summary,c.recommendation?.after,
+      c.sr7_text,c.decision?.choice,c.decision?.edited_text,...(c.commits||[])].join(" ").toLowerCase().includes(term);
   });
 }
 const queue = () => state.candidates||[];
@@ -308,9 +334,9 @@ function drawList() {
     }
     $("total").textContent=visible.length+" files";
   } else {
-    const rows=feed();
-    for (const c of rows) html+=button("scroll",`<span class="ellipsis">${esc(c.rule_id?c.rule_id+" · ":"")}${esc(primaryPath(c.path))}</span>${push}${c.decision?icon(c.decision.choice==="accept"?"check":"close"):c.reply?icon("check"):c.body?icon("chat"):""}`,"","",c.id);
-    $("total").textContent=rows.length+" results";
+    feedRows=feed();
+    for (const c of feedRows) html+=button("scroll",`<span class="ellipsis">${esc(c.rule_id?c.rule_id+" · ":"")}${esc(primaryPath(c.path))}</span>${push}${c.decision?icon(c.decision.choice==="accept"?"check":"close"):c.reply?icon("check"):c.body?icon("chat"):""}`,"","",c.id);
+    $("total").textContent=feedRows.length+" results";
   }
   $("list").innerHTML=html||empty("No matches");
 }
@@ -320,12 +346,26 @@ function openTab(next) {
 }
 function go(path,line) {
   if (!Object.hasOwn(state.files,path)) return notice("This file is outside the comparison.");
+  const listed=tab==="files" && visible.includes(path);
   if (tab!=="files"){tab="files";filter="all";$("query").value="";}
   file=path;
   if(line || !current().columns[solo])solo=-1;
   if (!fileMatches(path)){filter="all";unreviewed=false;$("query").value="";}
   focus=rowFor(line); if (line) preview=false;
-  drawer="";document.body.classList.remove("menu");draw();
+  drawer="";document.body.classList.remove("menu");
+  if(!listed)return draw();
+  const list=$("list");
+  const old=list.querySelector(".sel");
+  if(old){
+    old.classList.remove("sel");
+    old.classList.toggle("read",read(old.dataset.value));
+  }
+  const next=list.querySelector(`[data-value="${CSS.escape(path)}"]`);
+  if(!next)return draw();
+  next.classList.remove("read");
+  next.classList.add("sel");
+  drawPage();drawPanel();
+  next.scrollIntoView({block:"nearest"});
 }
 function step(amount){
   const i=visible.indexOf(file);
@@ -336,7 +376,12 @@ function change(by){
   if (!changes.length) return;
   const starts=changes.filter((n,i)=>!i||n!==changes[i-1]+1);
   focus=(by>0 ? starts.find(n=>n>focus)??starts[0] : starts.findLast(n=>n<focus)??starts.at(-1));
-  preview=false;drawPage();
+  const row=$("r"+focus);
+  if(!row){preview=false;drawPage();return;}
+  page.querySelector(".focus")?.classList.remove("focus");
+  row.classList.add("focus");
+  writeUrl();
+  row.scrollIntoView({block:"start",inline:"nearest"});
 }
 function draw(position){
   drawList();drawPage(position);drawPanel();
@@ -353,7 +398,7 @@ function toolbar(){
   }
   $("toolbar").innerHTML=menu+`<div class="title">${icon(tab==="files"?"doc":tab)}<span title="${esc(title)}">${esc(title)}</span></div>`+push+
     (tab==="files"?`<div class="seg">${button("source",state.sources.length===1?"Source":"Diff","diff",!preview?"on":"")}${button("preview","Preview","eye",preview?"on":"")}</div>`+
-    button("review",done?"Reviewed":"Mark reviewed","check",done?"active":"primary","",done?"Reopen for review":"Mark reviewed"):count(feed().length));
+    button("review",done?"Reviewed":"Mark reviewed","check",done?"active":"primary","",done?"Reopen for review":"Mark reviewed"):count(feedRows.length));
   $("actions").innerHTML=tab==="files"?button("refs","References "+count(state.refs[file]?.length||0),"link",drawer==="refs"?"active":"")+
     (warnings(file).length?button("warnings","Advisories "+count(warnings(file).length),"flag","warning-badge"):"")+
     button("notes","Comments "+count(notes(file).length),"chat",drawer==="notes"?"active":"")+
@@ -478,7 +523,14 @@ function drawPage(position){
   toolbar();
   if(tab==="candidates")return candidatePage();
   if(tab!=="files") {
-    page.innerHTML='<div class="feed">'+(feed().map(card).join("")||empty("No matching discussions"))+'</div>';
+    const list=page.firstElementChild;
+    if(tab==="chat" && feedRows.length && list?.comments===state.comments){
+      const matches=new Set(feedRows.map(c=>c.id));
+      for(const el of list.children)el.hidden=!matches.has(el.id.slice("thread-".length));
+    }else{
+      page.innerHTML='<div class="feed">'+(feedRows.map(card).join("")||empty("No matching discussions"))+'</div>';
+      if(tab==="chat" && feedRows.length===state.comments.length)page.firstElementChild.comments=state.comments;
+    }
     page.scrollTop=0;return;
   }
   const f=current();
@@ -487,7 +539,17 @@ function drawPage(position){
   page.innerHTML=`<div class="sheet n${solo>=0?1:state.sources.length}"><div class="headers">${heads}</div>${preview?'<div class="previews"></div>':lines(f)}</div>`;
   page.scrollTop=0;
   if(preview){
-    api("/details",{path:file}).then(({html})=>{
+    // Only the unannotated HTML is reusable. Notes and warnings come from the current state.
+    const path=file;
+    if(!previews.has(path)){
+      const request=api("/details",{path}).catch(error=>{
+        if(previews.get(path)===request)previews.delete(path);
+        throw error;
+      });
+      if(previews.size>=12)previews.delete(previews.keys().next().value);
+      previews.set(path,request);
+    }
+    previews.get(path).then(({html})=>{
       if(turn!==renderId)return;
       const box=page.querySelector(".previews");
       box.innerHTML=html.map((text,i)=>solo>=0&&solo!==i?"":`<article data-side="${i}">${text??empty("File absent")}</article>`).join("");
@@ -732,8 +794,34 @@ async function save(data){
   try{
     const top=page.scrollTop,side=panel.scrollTop;
     const position={top,left:page.scrollLeft,unplaced:page.querySelector(".file-notes")?.open};
-    Object.assign(state,await api("/change",{},{...data,version:state.version}));
-    draw(position);
+    const result=await api("/change",{},{...data,version:state.version});
+    const panelOnly=tab==="files" && !preview && data.action==="comment" && thread(data.id) &&
+      !finding(data.id) && result.version===state.version &&
+      result.comments.length===state.comments.length &&
+      result.comments.every((c,i)=>{
+        const prior=state.comments[i];
+        return c.id===prior.id && (c.id===data.id ? c.path===prior.path && c.line===prior.line : c.etag===prior.etag);
+      }) &&
+      result.reviewed.length===reviewed.size && result.reviewed.every(read) &&
+      result.candidates.filter(c=>c.stage==="eligible").length===eligible().length;
+    Object.assign(state,result);
+    if(data.action==="review"){
+      const buttonRow=$("list").querySelector(".sel");
+      const single=result.reviewed.length===reviewed.size+(data.checked?1:-1) &&
+        result.reviewed.includes(data.path)===data.checked && result.reviewed.every(p=>read(p)||p===data.path);
+      reviewed=new Set(state.reviewed);
+      if(single && tab==="files" && !unreviewed && buttonRow?.dataset.value===data.path){
+        $("progress").querySelector("progress").value=reviewed.size;
+        $("progress").querySelector("small").textContent=reviewed.size+" / "+Object.keys(state.files).length;
+        if(data.checked)buttonRow.insertAdjacentHTML("beforeend",icon("check"));
+        else buttonRow.querySelector(":scope > svg")?.remove();
+      }else drawList();
+      toolbar();
+      return;
+    }
+    indexReview();
+    if(panelOnly)drawPanel();
+    else draw(position);
     if(tab!=="candidates")page.scrollTop=top;
     panel.scrollTop=side;
   }finally{busy=false;}
