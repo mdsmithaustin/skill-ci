@@ -6,7 +6,7 @@ With no review configuration, Git repositories compare HEAD with the current wor
 
 Review runs in the installed launcher so it can open older worktrees with pre-viewer pins. Repository checks and evaluations still use the pinned version.
 
-The viewer compares Markdown files at matching relative paths. Reading Git objects leaves your current checkout, branches and index alone. Use **Refresh** after editing a file, committing or regenerating an advisory snapshot. A browser reload reads the active snapshot. Switching profiles changes the comparison without restarting the server.
+The viewer compares Markdown files at matching relative paths. Use **Rebuild / reload** after editing a file, committing or regenerating an advisory snapshot. It rereads every source in the selected comparison, including uncommitted Markdown, and reports how many files changed. Branch refs resolve again. A pinned commit stays fixed. The viewer reloads comments and the saved advisory scan without running a scanner. A browser reload reads the active snapshot. Switching profiles also rebuilds the selected comparison.
 
 ## Choose up to three sources
 
@@ -99,11 +99,43 @@ The advisory input is a read-only snapshot. The tool never runs a repository-pro
   "rules": {"G6": "Do required files still exist?"},
   "findings": [
     {"id": "missing-guide", "rule_id": "G6", "path": "demo/SKILL.md", "line": 8,
-     "sr7_line": 8, "sr7_text": "Read the guide.", "message": "Check the guide path."}
+     "sr7_line": 8, "sr7_text": "Read the guide.", "message": "Check the guide path.",
+     "recommendation": {"summary": "Link the guide.",
+       "reason": "The caller needs the procedure at this step.",
+       "before": "Read the guide.", "after": "Read [the guide](guide.md)."}}
   ]
 }
 ```
 
+Choose **With advisories** in Files or click an amber marker in Diff or Preview. The same thread appears in the Comments panel and in Advisories. **Show more lines** expands the surrounding source. Select the path to jump to the comparison. The viewer follows an exact line match or a unique move. It withholds the inline marker and decision buttons for changed or ambiguous text.
+
+The scan producer can include a `recommendation` with a `summary` and optional `reason`, `before` and `after` text. Use `before` for the exact phrase being replaced. Omit the replacement for a suggested exception or validation step. For files outside the comparison, a snapshot can include `context` with a one-based `start` and an array of `lines`. The viewer does not open extra files from report paths.
+
+**Accept** and **Decline** record the recommendation and choice in the private discussion. They leave the source, comment, reply, status and linked commits intact. **Undo decision** removes just that choice. A decision needs no typed comment. Use **Comment** for a different suggestion or an explanation. Without a recommendation, the warning remains open for discussion.
+
+Choose **Edit proposal** beside proposed text to start with the suggested wording. **Accept with edits** saves your version alongside the original proposal and keeps your comment separate. Reopening the editor starts with your last accepted wording. **Restore original** resets the editor, and **Cancel** leaves the saved decision alone.
+
 Keep the ID stable when lines move. A discussion whose ID disappears from the snapshot remains in **Past discussions**. Compare replies with committed changes before deriving a rule. Keep a valid alternative alongside a failing regression example. Behavior claims still require live evidence.
 
 The server binds to 127.0.0.1 and serves the comparison to local clients. Keep it on a trusted machine. Do not publish the port or include private comments, snapshots or credentials in source control.
+
+## Lint candidates
+
+Run these commands in the target repository. Replace `ID` with a discussion ID from the list.
+
+| Command | Effect |
+| --- | --- |
+| `skill-ci review --candidates` | List the current repository's discussions, rule IDs and evidence status. |
+| `skill-ci review --candidates ID` | Inspect one decision and its file diffs. A rule ID groups cases for that criterion. |
+| `skill-ci review --candidates ID --json` | Supply the evidence to a local reviewer. Output can contain private review text and source. |
+| `skill-ci review --adopt ID` | Enable a local warning for an eligible discussion. |
+| `skill-ci review --summary` | Show active warnings from adopted cases. Warnings leave the exit status successful. |
+| `skill-ci review --withdraw ID` | Remove that warning and retain the discussion. |
+
+**Lint candidate** on a discussion shows the original recommendation, accepted edits, comment, reply and evidence for that file. The analysis uses the target commit, even when the working tree contains an uncommitted fix. For an accepted edit without a link, it checks up to 30 later commits affecting the path since the recorded target revision. It also checks commit hashes in replies. **Review commit link** fills the Commits field for a matching change. Inspect the diff and save to confirm attribution. A status change or a hash in prose alone cannot enable a rule. Use **Rebuild / reload** after a commit or adoption.
+
+**Eligible** means one explicitly linked commit in the target history replaced one line with another, the reviewed anchor matched, and the replacement survives at the target revision. An edited proposal takes precedence over its original wording. A changed proposal, ambiguous edit, missing commit or later conflicting change needs review. Declined proposals and historical exceptions stay separate. A scan may include a `lessons` object keyed by discussion ID with a `note`, `rules` array, `citations` array and `scope`. Scopes `keep`, `later`, `mixed`, `local` and `held` reserve the case for human interpretation.
+
+Adoption writes a private record under the repository's review state in `adopted/`. Worktrees share it. Only the return of the removed line in the same Markdown file triggers the warning. Alternative wording is allowed. The warning remains active until withdrawn. No comments or private rules enter the repository, `skill-ci lint` or CI.
+
+For a reusable check, compare supporting cases, exceptions and subsequent corrections with the committed changes. Identify the condition that mattered and add a failing example plus a valid alternative to the owning checker. Keep judgment calls in review and verify behavior with a live evaluation. Run `skill-ci lint` to exercise the configured lint checks and the repository's own test command for custom rules.

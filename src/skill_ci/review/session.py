@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from skill_ci import files
-from . import sources
+from . import candidates, sources
 from .comparison import anchor, compare, digest, preview, references
 
 
@@ -26,6 +26,8 @@ class Session:
     def __init__(self, name, selected, directory, cache, comments=None, advisories=None):
         self.name = name
         self.target = next(i for i, s in enumerate(selected) if s.target)
+        self.source = selected[self.target]
+        self.adoptions = directory.parent / "adopted"
         self.base = next((i for i, s in enumerate(selected) if s.base),
                          1 if len(selected) == 3 else 1 - self.target if len(selected) == 2 else 0)
         self.comment_file = comments or directory / "comments.json"
@@ -44,14 +46,33 @@ class Session:
         if advisories is not None and not advisories.exists():
             raise ValueError("advisory snapshot not found")
         report = read(advisories, {}) if advisories else {}
-        self.findings = report.get("findings", [])
         self.rules = report.get("rules", {})
+        self.lessons = report.get("lessons", {})
         self.scan_head = report.get("head")
-        self.version = digest(repr(self.sources) + repr([f["fingerprint"] for f in self.files.values()]))
+        self.findings = [self.locate(issue) for issue in report.get("findings", [])]
+        self.findings.extend(candidates.warnings(self))
+        self.version = digest(repr(self.sources) + repr([f["fingerprint"] for f in self.files.values()])
+                              + repr((self.scan_head, self.findings)))
         self.recent = {}
         if self.head:
             log = sources.git(self.repo, "log", "-100", "--format=%H %s", self.head)
             self.recent = dict(line.partition(" ")[::2] for line in log.decode(errors="replace").splitlines())
+
+    def locate(self, issue):
+        path = issue["path"]
+        number = issue.get("sr7_line") or issue.get("line")
+        result = dict(issue, sr7_line=number)
+        if path not in self.docs:
+            return dict(result, line=None, outside=True,
+                        stale=path in self.files or bool(self.scan_head and self.scan_head != self.head))
+        lines = self.files[path]["columns"][self.target]
+        if issue.get("sr7_text"):
+            line, stale = anchor(result, lines)
+            return dict(result, line=line, stale=stale)
+        valid = type(number) is int and 1 <= number <= len(lines)
+        stale = bool(number and (not valid or self.scan_head and self.scan_head != self.head))
+        return dict(result, line=number if valid and not stale else None, stale=stale,
+                    sr7_text=lines[number - 1] if valid and not stale else None)
 
     def discussions(self):
         data = read(self.comment_file, [])
@@ -132,7 +153,7 @@ class Session:
         if existing:
             item = existing
         elif finding:
-            item = {k: finding[k] for k in ("id", "path", "rule_id", "row", "sr7_line", "sr7_text",
+            item = {k: finding[k] for k in ("id", "path", "rule_id", "row", "sr7_line", "sr7_text", "source",
                                             "open_pstack_text", "cursor_text") if k in finding}
         elif not ident and path in self.files:
             line = data.get("line")
@@ -152,13 +173,41 @@ class Session:
                         open_pstack_text=None, cursor_text=None)
         else:
             raise ValueError("Unknown discussion")
-        if data.get("action") == "delete":
+        if data.get("action") == "decision":
+            choice = data.get("choice")
+            proposal = finding.get("recommendation") if finding else None
+            if "edited_text" in data:
+                text = data["edited_text"]
+                if (choice != "accept" or not proposal or not isinstance(proposal.get("after"), str)
+                        or not isinstance(text, str) or not text.strip()):
+                    raise ValueError("Enter replacement text for a proposed edit.")
+            if choice == "clear" and existing and item.get("decision"):
+                del item["decision"]
+                item["updated"] = now
+                if not item["body"] and not item.get("reply") and not item.get("commits"):
+                    entries.remove(item)
+            elif choice in ("accept", "decline") and proposal:
+                if finding["stale"] or (item["path"], item.get("rule_id")) != (finding["path"], finding["rule_id"]):
+                    raise ValueError("The source changed. Refresh the advisory scan before deciding.")
+                if not existing:
+                    item.update(body="", reply="", commits=[], status="open", created=now)
+                    entries.append(item)
+                if finding.get("source"):
+                    item["source"] = finding["source"]
+                decision = dict(choice=choice, recommendation=proposal, message=finding.get("message"),
+                                head=self.scan_head, target=self.head, at=now)
+                if "edited_text" in data and data["edited_text"] != proposal["after"]:
+                    decision["edited_text"] = data["edited_text"]
+                item.update(updated=now, decision=decision)
+            else:
+                raise ValueError("Choose a current recommendation.")
+        elif data.get("action") == "delete":
             if not existing:
                 raise ValueError("Discussion no longer exists")
             entries.remove(existing)
         elif data.get("action") == "comment":
             body, reply = data.get("body"), data.get("reply", "")
-            if not isinstance(body, str) or not body.strip() or not isinstance(reply, str):
+            if not isinstance(body, str) or not (body.strip() or item.get("decision")) or not isinstance(reply, str):
                 raise ValueError("Please enter a comment.")
             hashes = data.get("commits", [])
             if not isinstance(hashes, list) or len(hashes) > 50:
@@ -186,4 +235,6 @@ class Session:
         path = query.get("path")
         if path not in self.files:
             raise ValueError("Unknown file")
-        return {"html": [preview(d[path]) if path in d else None for d in self.documents]}
+        annotate = any(f["path"] == path and f["line"] for f in self.findings)
+        return {"html": [preview(d[path], annotate and i == self.target) if path in d else None
+                         for i, d in enumerate(self.documents)]}

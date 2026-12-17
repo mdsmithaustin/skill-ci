@@ -220,6 +220,27 @@ old = "../.."
                 self.assertEqual(s.files["demo/SKILL.md"]["columns"][0][0], "First")
         self.assertEqual(self.git("status", "--porcelain"), before)
 
+    def test_reload_rebuilds_branch_and_worktree_against_pinned_source(self):
+        path = "demo/SKILL.md"
+        w = self.workspace()
+        original = w.request("/snapshot", {}, None)
+        s = w.sessions["three"]
+        s.change(dict(version=s.version, action="comment", path=path, line=2, body="Preserve this"))
+        self.path.write_text("Committed\nTarget\n")
+        self.git("commit", "-qam", "Move comparison branch")
+        self.git("branch", "-f", "baseline", "HEAD")
+        self.path.write_text("Uncommitted\nInserted\nTarget\n")
+        self.path.with_name("added.md").write_text("New file")
+        snapshot = w.request("/reload", {"profile": "three"}, {})
+        self.assertNotEqual(snapshot["version"], original["version"])
+        self.assertEqual([col[0] for col in snapshot["files"][path]["columns"]],
+                         ["First", "Committed", "Uncommitted"])
+        self.assertEqual(snapshot["comments"][0]["line"], 3)
+        self.assertIn("demo/added.md", snapshot["files"])
+        self.path.with_name("added.md").unlink()
+        self.assertNotIn("demo/added.md", w.request("/reload", {}, {})["files"])
+        self.assertEqual(w.request("/snapshot", {}, None)["comments"][0]["body"], "Preserve this")
+
     def test_isolated_remote_fetch_and_mirror_override(self):
         from skill_ci.review import sources
         real_git = sources.git
@@ -280,6 +301,172 @@ old = "../.."
         self.assertEqual(refreshed.findings, [])
         with self.assertRaises(ValueError):
             refreshed.change({**post, "etag": record["etag"]})
+
+    def test_advisory_moves_with_source_and_preserves_the_original_discussion(self):
+        report = self.root / "scan.json"
+        issue = dict(id="lint", rule_id="G6", path="demo/SKILL.md", line=2, sr7_text="Target",
+                     message="Check this", recommendation={"summary": "Change this", "after": "New"})
+        report.write_text(json.dumps({"findings": [issue]}))
+        self.path.write_text("---\nname: demo\n---\nFirst\n\nTarget\n")
+        w = self.workspace("--advisories", str(report))
+        s = w.sessions["three"]
+        self.assertEqual(s.findings[0]["line"], 6)
+        html = s.details({"path": issue["path"]})["html"]
+        self.assertIn('data-lines="6 6"', html[2])
+        self.assertNotIn('data-lines=', html[0])
+        saved = s.change(dict(action="comment", id="lint", version=s.version, body="Keep my note",
+                              reply="Reply", commits=[s.head]))["comments"][0]
+        request = dict(action="decision", id="lint", version=s.version, choice="accept", etag=saved["etag"])
+        accepted = s.change(request)["comments"][0]
+        for key in ("body", "reply", "commits", "created", "status"):
+            self.assertEqual(accepted[key], saved[key])
+        self.assertEqual(accepted["decision"]["recommendation"], issue["recommendation"])
+        with self.assertRaisesRegex(ValueError, "Another reviewer"):
+            s.change(request)
+        issue["recommendation"]["after"] = "Other"
+        report.write_text(json.dumps({"findings": [issue]}))
+        new = w.load("three")
+        with self.assertRaisesRegex(ValueError, "Snapshot changed"):
+            new.change({**request, "etag": accepted["etag"]})
+        self.assertEqual(new.state()["comments"][0]["decision"]["recommendation"]["after"], "New")
+        self.path.write_text("First\nDifferent\nTarget\nTarget\n")
+        changed = w.load("three")
+        self.assertTrue(changed.findings[0]["stale"])
+        self.assertIsNone(changed.findings[0]["line"])
+        with self.assertRaisesRegex(ValueError, "source changed"):
+            changed.change({**request, "version": changed.version, "etag": accepted["etag"]})
+
+    def test_accept_edited_text_keeps_original_proposal_and_discussion(self):
+        report = self.root / "scan.json"
+        proposal = {"summary": "Clarify", "after": "Read the guide.\nKeep this line."}
+        issue = dict(id="lint", rule_id="A3", path="demo/SKILL.md", line=2, sr7_text="Target",
+                     recommendation=proposal)
+        report.write_text(json.dumps({"findings": [issue]}))
+        w = self.workspace("--advisories", str(report))
+        s = w.sessions["three"]
+        args = dict(version=s.version, id="lint")
+        prior = s.change(dict(args, action="comment", body="My note", reply="Why", commits=[s.head]))["comments"][0]
+        request = dict(args, action="decision", etag=prior["etag"], choice="accept")
+        for invalid in (None, 32, "   "):
+            with self.assertRaisesRegex(ValueError, "replacement"):
+                s.change(dict(request, edited_text=invalid))
+        with self.assertRaisesRegex(ValueError, "replacement"):
+            s.change(dict(request, choice="decline", edited_text="Something else"))
+        edit = "Check the guide.\nKeep this line."
+        s.change(dict(request, edited_text=edit))
+        saved = w.load("three").state()["comments"][0]
+        self.assertEqual(saved["decision"]["choice"], "accept")
+        self.assertEqual(saved["decision"]["edited_text"], edit)
+        self.assertEqual(saved["decision"]["recommendation"], proposal)
+        for key in ("body", "reply", "status", "commits"):
+            self.assertEqual(saved[key], prior[key])
+        with self.assertRaisesRegex(ValueError, "Another reviewer"):
+            s.change(request)
+        reset = s.change(dict(request, etag=saved["etag"], edited_text=proposal["after"]))["comments"][0]
+        self.assertNotIn("edited_text", reset["decision"])
+        self.assertEqual(self.path.read_text(), "First\nTarget\n")
+
+    def test_decision_without_typing_can_be_undone_or_kept_with_a_comment(self):
+        report = self.root / "scan.json"
+        issue = dict(id="lint", rule_id="A3", path="demo/SKILL.md", line=2, recommendation={"summary": "Keep"})
+        report.write_text(json.dumps({"findings": [issue]}))
+        s = self.workspace("--advisories", str(report)).sessions["three"]
+        request = dict(action="decision", id="lint", version=s.version, choice="decline")
+        with self.assertRaisesRegex(ValueError, "replacement"):
+            s.change(dict(request, choice="accept", edited_text="No proposed text"))
+        decision = s.change(request)["comments"][0]
+        self.assertEqual(decision["decision"]["choice"], "decline")
+        self.assertEqual(decision["status"], "open")
+        self.assertEqual(s.change(dict(request, choice="clear", etag=decision["etag"]))["comments"], [])
+        decision = s.change(request)["comments"][0]
+        edited = s.change(dict(request, action="comment", etag=decision["etag"], body="Reason"))["comments"][0]
+        self.assertEqual(edited["decision"], decision["decision"])
+        kept = s.change(dict(request, choice="clear", etag=edited["etag"]))["comments"][0]
+        self.assertNotIn("decision", kept)
+        self.assertEqual(kept["body"], "Reason")
+        self.assertEqual(self.path.read_text(), "First\nTarget\n")
+
+    def test_candidate_lifecycle_uses_commits_and_only_enables_selected_local_warnings(self):
+        report = self.root / "scan.json"
+        issue = dict(id="edit-1", rule_id="A3", path="demo/SKILL.md", line=2, sr7_text="Target",
+                     recommendation={"summary": "Change", "before": "Target", "after": "Proposed"})
+        report.write_text(json.dumps(dict(findings=[issue], head=self.git("rev-parse", "HEAD"))))
+        w = self.local(self.root, "--advisories", str(report))
+        s = w.sessions["three"]
+        args = dict(id="edit-1", version=s.version)
+        item = s.change(dict(args, action="comment", body="One adjustment", reply="Use the owner's term"))["comments"][0]
+        s.change(dict(args, action="decision", etag=item["etag"], choice="accept", edited_text="My edit"))
+        self.path.write_text("First\nMy edit\n")
+        report.write_text(json.dumps({"rules": {"A3": "Check the handoff."}}))
+
+        def run(*options, status=0):
+            out = skill_ci("review", "--advisories", str(report), *options, cwd=self.path.parent, env=dict(os.environ))
+            self.assertEqual(out.returncode, status, out.stderr)
+            return out.stdout
+
+        run("--adopt", "edit-1", status=2)
+        self.git("commit", "-qam", "Implement edited wording")
+        sha = self.git("rev-parse", "HEAD")
+        candidate = json.loads(run("--candidates", "edit-1", "--json"))
+        self.assertEqual(candidate["stage"], "verify")
+        self.assertEqual(candidate["evidence"][0]["commit"], sha)
+        self.assertIn("+My edit", candidate["evidence"][0]["diff"])
+        self.assertEqual(candidate["decision"]["edited_text"], "My edit")
+        self.assertEqual(candidate["proposal"]["after"], "Proposed")
+        self.assertEqual(candidate["reply"], "Use the owner's term")
+        self.assertEqual(candidate["comment"], "One adjustment")
+        run("--adopt", "edit-1", status=2)
+        s = w.load("three")
+        item = s.state()["comments"][0]
+        s.change(dict(action="comment", version=s.version, id=item["id"], etag=item["etag"],
+                      body=item["body"], reply=item["reply"], commits=[sha]))
+        before = s.comment_file.read_bytes()
+        self.assertIn("VERIFIED (1)", run("--candidates", "A3"))
+        self.assertIn("eligible", run("--candidates"))
+        run("--adopt", "edit-1")
+        self.assertIn("0 advisories", run("--summary"))
+        self.path.write_text("First\nAnother valid alternative\n")
+        self.assertIn("0 advisories", run("--summary"))
+        self.path.write_text("First\nTarget\n")
+        self.assertIn("warning: demo/SKILL.md:2", run("--summary"))
+        self.assertIn("0 advisories", run("--state-dir", str(self.root / "isolated"), "--summary"))
+        self.git("commit", "-qam", "Revert replacement")
+        self.assertEqual(json.loads(run("--candidates", "edit-1", "--json"))["stage"], "revisit")
+        run("--withdraw", "edit-1")
+        self.assertIn("0 advisories", run("--summary"))
+        self.assertEqual(s.comment_file.read_bytes(), before)
+
+    def test_candidates_keep_exceptions_citations_and_wrong_file_commits_separate(self):
+        self.path.write_text("First\nOther wording\n")
+        self.git("commit", "-qam", "Different from the proposal")
+        sha = self.git("rev-parse", "HEAD")
+        other = self.root / "skills/demo/other.md"
+        other.write_text("My edit\n")
+        self.git("add", "skills")
+        self.git("commit", "-qm", "Unrelated")
+        comments = self.root / "comments.json"
+        common = dict(path="demo/SKILL.md", body="Review", reply="See " + sha[:10], sr7_text="Target",
+                      commits=[sha], status="resolved")
+        decision = dict(choice="accept", recommendation={"after": "Other wording"}, edited_text="My edit")
+        comments.write_text(json.dumps([
+            dict(common, id="wrong", decision=decision),
+            dict(common, id="declined", decision=dict(decision, choice="decline")),
+            dict(common, id="unrelated", commits=[self.git("rev-parse", "HEAD")]),
+            dict(common, id="cited", commits=[]),
+            dict(common, id="superseded"),
+        ]))
+        report = self.root / "scan.json"
+        report.write_text(json.dumps({"lessons": {"superseded": {"scope": "later", "rules": ["A3"]}}}))
+        w = self.workspace("--comments", str(comments), "--advisories", str(report))
+        def inspect(key):
+            return w.request("/candidate", {"id": key}, None)
+        self.assertEqual(inspect("wrong")["stage"], "manual")
+        self.assertEqual(inspect("declined")["stage"], "exception")
+        self.assertEqual(inspect("unrelated")["stage"], "manual")
+        self.assertEqual(inspect("cited")["stage"], "verify")
+        self.assertEqual(inspect("superseded")["stage"], "exception")
+        self.assertIn("A3", inspect("superseded")["criteria"])
+        self.assertNotIn("My edit", inspect("unrelated")["evidence"][0].get("diff", ""))
 
     def test_legacy_review_marks_and_comments(self):
         comments = self.root / "comments.json"

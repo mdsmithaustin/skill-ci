@@ -79,13 +79,22 @@ def resolve(path, href, docs):
     return None
 
 
-def preview(text):
+def preview(text, annotate=False):
     md = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
     md.renderer.rules["image"] = lambda tokens, idx, *_: html.escape(tokens[idx].content)
+    prefix, offset = "", 0
     if text.startswith("---\n") and "\n---\n" in text[4:]:
         meta, text = text[4:].split("\n---\n", 1)
-        return "<details><summary>Frontmatter</summary><pre>" + html.escape(meta) + "</pre></details>" + md.render(text)
-    return md.render(text)
+        offset = meta.count("\n") + 3
+        attr = f' data-lines="1 {offset}"' if annotate else ""
+        prefix = f"<details{attr}><summary>Frontmatter</summary><pre>" + html.escape(meta) + "</pre></details>"
+    tokens = md.parse(text)
+    if annotate:
+        for token in tokens:
+            if token.map and token.tag and not token.hidden and token.nesting != -1:
+                start, end = token.map
+                token.attrSet("data-lines", f"{offset + start + 1} {offset + end}")
+    return prefix + md.renderer.render(tokens, md.options, {})
 
 
 def anchor(comment, lines):

@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from .comparison import digest
+from . import candidates
 from .session import Session
 from .settings import resolve
 
@@ -49,6 +50,8 @@ class Workspace:
         session = self.sessions.get(name)
         if not session:
             raise ValueError("Load the profile first")
+        if route == "/candidate" and data is None:
+            return candidates.Report(session).one(query.get("id"))
         if route == "/details" and data is None:
             return session.details(query)
         if route == "/change" and data is not None:
@@ -101,9 +104,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(args):
+    if args.json and args.candidates is None:
+        raise ValueError("--json requires --candidates")
     with tempfile.TemporaryDirectory(prefix="skill-review-") as cache:
         workspace = Workspace(args, Path(cache))
         session = workspace.sessions[workspace.initial]
+        if args.candidates is not None or args.adopt is not None or args.withdraw is not None:
+            return candidates.command(session, args)
         counts = [(len(session.files), "file", "files"), (len(session.discussions()), "discussion", "discussions"),
                   (len(session.findings), "advisory", "advisories")]
         print(f"{session.name}: " + ", ".join(f"{n} {single if n == 1 else plural}" for n, single, plural in counts))
@@ -111,6 +118,9 @@ def serve(args):
         for source in session.sources:
             print(f"  {source['name']} · {source['ref']} · {(source['revision'] or 'local')[:10]}")
         if args.summary:
+            for finding in session.findings:
+                if finding.get("review_id"):
+                    print(f"warning: {finding['path']}:{finding['line']}: {finding['message']}")
             return 0
         # The shared child runner manages process signals on the main thread.
         with HTTPServer(("127.0.0.1", args.port), Handler) as http:

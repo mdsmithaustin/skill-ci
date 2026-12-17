@@ -14,6 +14,7 @@ const paths = {
   up:"m5 15 7-7 7 7", down:"m5 9 7 7 7-7",close:"m6 6 12 12M18 6 6 18",
   link:"M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2 M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2",
   plus:"M12 5v14M5 12h14", menu:"M3 6h18M3 12h18M3 18h18",
+  pencil:"m15 5 4 4m-16 12 5-1 13-13-4-4L4 16z",
   diff:"M3 4h18v16H3z M12 4v16 M6 12h3 M15 12h3 M16.5 10.5v3",
   eye:"M2 12q10-15 20 0-10 15-20 0 M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
 };
@@ -25,7 +26,7 @@ const options = (pairs, key) => pairs.map(([k,v])=>`<option value="${esc(k)}" ${
 const empty = text => `<div class="empty">${esc(text)}</div>`;
 const params = new URLSearchParams(location.search);
 let state, file, tab = "files", filter = "", unreviewed = false, preview = false, compact = true;
-let visible = [], focus = -1, drawer = "", renderId = 0, timer, busy = false, solo = -1;
+let visible = [], focus = -1, drawer = "", panelLine = null, renderId = 0, timer, busy = false, solo = -1;
 const page = $("page"), panel = $("panel"), modal = $("modal");
 const push = '<span class="push"></span>';
 const read = path => state.reviewed.includes(path);
@@ -33,6 +34,11 @@ const current = () => state.files[file];
 const notes = path => state.comments.filter(c => c.path === path);
 const finding = id => state.findings.find(f => f.id === id);
 const thread = id => state.comments.find(c => c.id === id);
+const warnings = path => state.findings.filter(f => f.path === path);
+const reviewItems = path => [...warnings(path), ...notes(path).filter(c=>!finding(c.id))];
+const decisionMatches = (f,d) => d && JSON.stringify(d.recommendation)===JSON.stringify(f.recommendation);
+const verdict = d => d.edited_text?"Accepted with edits":d.choice==="accept"?"Accepted":"Declined";
+const badge = n => n ? `<span class="warning-badge" title="Advisories">${icon("flag")}${n}</span>` : "";
 const query = () => $("query").value.trim().toLowerCase();
 const primaryPath = path => path.endsWith("/SKILL.md") ? path.slice(0,-9) : path;
 function notice(message) {
@@ -54,10 +60,13 @@ async function load(name, refresh=false) {
   if (busy) return;
   busy = true;
   $("profiles").disabled = $("refresh").disabled = true;
-  notice("Reading sources…");
+  notice(refresh?"Rebuilding comparison…":"Reading sources…");
   try {
-    const next = await api(refresh?"/reload":"/snapshot",{profile:name},refresh?{}:undefined);
     const first = !state;
+    const rebuild=refresh||!first;
+    const oldFiles=state?.files||{};
+    const selected=refresh && panelLine && reviewItems(file).find(item=>item.line===panelLine);
+    const next = await api(rebuild?"/reload":"/snapshot",{profile:name},rebuild?{}:undefined);
     state = next;
     $("profiles").innerHTML = options(state.profiles.map(p=>[p,p]),state.name);
     if (!refresh) {
@@ -68,9 +77,11 @@ async function load(name, refresh=false) {
       if (first && ["files","chat","flag"].includes(params.get("view"))) tab = params.get("view");
       if (first) file = params.get("file");
       solo = -1;
+      if (tab!=="files") filter=tab==="flag"?"current":"all";
     }
     const candidates = Object.keys(state.files).filter(p=>state.files[p].columns[state.target]);
     if (!Object.hasOwn(state.files,file)) {
+      drawer="";solo=-1;
       file = candidates.filter(p=>state.files[p].changes.length && p.endsWith("/SKILL.md"))
         .sort((a,b)=>(state.refs[b]?.length||0)-(state.refs[a]?.length||0))[0]
         || candidates.find(p=>state.files[p].changes.length) || candidates[0] || Object.keys(state.files)[0] || "";
@@ -80,9 +91,22 @@ async function load(name, refresh=false) {
       if (state.comments.length) tab="chat";
     } else if (first && current()?.kind==="missing") filter="all";
     focus = first && Number(params.get("line")) ? rowFor(+params.get("line")) : -1;
+    if(refresh && solo>=0 && !current()?.columns[solo])solo=-1;
+    const linked=first?finding(params.get("advisory")):selected && (finding(selected.id)||thread(selected.id));
+    if(refresh && panelLine && !linked?.line)panelLine=null;
+    if(linked?.line && tab==="files" && linked.path===file){
+      focus=rowFor(linked.line);
+      panelLine=linked.line;
+      drawer="notes";
+    }
     if (first && params.get("mode")==="preview") preview=true;
-    notice(refresh?"Snapshot refreshed":"");
     draw();
+    if(refresh){
+      const paths=new Set([...Object.keys(oldFiles),...Object.keys(state.files)]);
+      const changed=[...paths].filter(p=>oldFiles[p]?.fingerprint!==state.files[p]?.fingerprint).length;
+      notice(`Comparison rebuilt · ${state.sources.length} source${state.sources.length===1?"":"s"} · ${changed} file${changed===1?"":"s"} changed`);
+    }else notice("");
+    if(first && params.get("candidate"))await candidate(params.get("candidate"));
   } catch(e) {
     if (!state) page.innerHTML = empty(e.message);
     else $("profiles").value=state.name;
@@ -92,7 +116,9 @@ async function load(name, refresh=false) {
 function rowFor(line) { return line && current() ? current().rows.findIndex(r=>r[state.target]===line) : -1; }
 function writeUrl() {
   const p=new URLSearchParams({profile:state.name,view:tab,file});
-  const line=current()?.rows[focus]?.[state.target];
+  const advisory=tab==="files" && drawer==="notes" && panelLine && warnings(file).find(f=>f.line===panelLine);
+  if(advisory)p.set("advisory",advisory.id);
+  const line=advisory?.line||current()?.rows[focus]?.[state.target];
   if (line) p.set("line",line);
   if(preview)p.set("mode","preview");
   history.replaceState(null,"","?"+p);
@@ -106,31 +132,35 @@ function fileMatches(p) {
   if (filter==="both" && !f.columns.every((col,i)=>i===state.base || (col && JSON.stringify(col)!==JSON.stringify(f.columns[state.base])))) return false;
   if (filter==="targetChanged" && JSON.stringify(f.columns[state.target])===JSON.stringify(f.columns[state.base])) return false;
   if (filter==="noted" && !notes(p).length) return false;
+  if (filter==="flagged" && !warnings(p).length) return false;
   if (["added","missing","same"].includes(filter) && f.kind!==filter) return false;
   return !q || p.toLowerCase().includes(q) || f.columns.some(col=>col?.some(line=>line.toLowerCase().includes(q)));
 }
 function feed() {
   const rows=tab==="chat" ? [...state.comments].reverse() : [
-    ...state.findings.map(f=>({...f,...thread(f.id)})),
+    ...state.findings.map(f=>({...thread(f.id),...f,commits:thread(f.id)?.commits})),
     ...state.comments.filter(c=>c.rule_id && !finding(c.id))];
   return rows.filter(c=>{
     if (filter==="current" && !finding(c.id)) return false;
     if (filter==="past" && finding(c.id)) return false;
+    if (filter==="undecided" && (!finding(c.id)||decisionMatches(c,c.decision))) return false;
     if (filter==="replied" && !c.reply || filter==="waiting" && c.reply || filter==="linked" && !c.commits?.length || filter==="stale" && !c.stale) return false;
-    return [c.path,c.rule_id,c.body,c.message,c.reply,c.id,...(c.commits||[])].join(" ").toLowerCase().includes(query());
+    return [c.path,c.rule_id,c.body,c.message,c.reply,c.id,c.recommendation?.summary,c.recommendation?.after,
+      c.sr7_text,c.decision?.choice,c.decision?.edited_text,...(c.commits||[])].join(" ").toLowerCase().includes(query());
   });
 }
 function drawList() {
   const browsing=tab==="files", total=Object.keys(state.files).length, reviewed=state.reviewed.length;
   $("tabs").innerHTML=[["files","Files",total],["chat","Discussions",state.comments.length],["flag","Advisories",state.findings.length]]
     .map(([key,label,n])=>button("tab",label+" "+count(n),key,tab===key?"on":"",key)).join("");
-  const n = browsing?reviewed:tab==="chat"?state.comments.filter(c=>c.reply).length:state.findings.filter(f=>thread(f.id)).length;
+  const n = browsing?reviewed:tab==="chat"?state.comments.filter(c=>c.reply).length:state.findings.filter(f=>decisionMatches(f,thread(f.id)?.decision)).length;
   const max = browsing?total:tab==="chat"?state.comments.length:state.findings.length;
-  $("progress").innerHTML=`<div class="flex">${browsing?"Review progress":tab==="chat"?"With replies":"Discussed"}${push}<small>${n} / ${max}</small></div><progress aria-label="Progress" value="${n}" max="${max||1}"></progress>`;
-  $("query").placeholder=browsing?"Find a file or text":"Search discussions";
+  $("progress").innerHTML=`<div class="flex">${browsing?"Review progress":tab==="chat"?"With replies":"Decisions"}${push}<small>${n} / ${max}</small></div><progress aria-label="Progress" value="${n}" max="${max||1}"></progress>`;
+  $("query").placeholder=browsing?"Find a file or text":tab==="flag"?"Search advisories":"Search discussions";
   const filters = browsing ? [["target","Target files"],["all","All files"],...(state.sources.length===1?[]:
     [["changed","All differences"],...(state.sources.length===3?[["targetChanged","Target vs base"],["both","Both sides changed"]]:[]),["added","Target only"],["missing","Missing in target"],["same","Identical"]]),["noted","With comments"]] :
-    [["all","All discussions"],...(tab==="flag"?[["current","Current warnings"],["past","Past discussions"]]:[]),["waiting","Awaiting reply"],["replied","With reply"],["linked","Linked commits"],["stale","Original line changed"]];
+    [["all","All discussions"],...(tab==="flag"?[["current","Current warnings"],["undecided","Needs decision"],["past","Past discussions"]]:[]),["waiting","Awaiting reply"],["replied","With reply"],["linked","Linked commits"],["stale","Original line changed"]];
+  if (browsing && state.findings.length) filters.push(["flagged","With advisories"]);
   $("filters").innerHTML=`<select id="kind" aria-label="Filter">${options(filters,filter)}</select>`+(browsing?button("unread","Unreviewed","",unreviewed?"active":"border"):"");
   $("kind").onchange=e=>{filter=e.target.value;drawList();if (!browsing) drawPage();else if(visible.length && !visible.includes(file)) go(visible[0]);};
   let html="";
@@ -148,12 +178,12 @@ function drawList() {
         html+=`<div class="group">${esc(pieces[0])}</div>`;
       lastFolder=pieces[0];
       const num=notes(p).length;
-      html+=button("file",`<span class="dot ${f.kind}" title="${f.kind}"></span><span class="ellipsis">${esc(label)}</span>${push}${num?count(num):""}${read(p)?icon("check"):""}`,"",(nested?"nested ":"")+(p===file?"sel":read(p)?"read":""),p,p);
+      html+=button("file",`<span class="dot ${f.kind}" title="${f.kind}"></span><span class="ellipsis">${esc(label)}</span>${push}${badge(warnings(p).length)}${num?count(num):""}${read(p)?icon("check"):""}`,"",(nested?"nested ":"")+(p===file?"sel":read(p)?"read":""),p,p);
     }
     $("total").textContent=visible.length+" files";
   } else {
     const rows=feed();
-    for (const c of rows) html+=button("scroll",`<span class="ellipsis">${esc(c.rule_id?c.rule_id+" · ":"")}${esc(primaryPath(c.path))}</span>${push}${c.reply?icon("check"):""}`,"","",c.id);
+    for (const c of rows) html+=button("scroll",`<span class="ellipsis">${esc(c.rule_id?c.rule_id+" · ":"")}${esc(primaryPath(c.path))}</span>${push}${c.decision?icon(c.decision.choice==="accept"?"check":"close"):c.reply?icon("check"):c.body?icon("chat"):""}`,"","",c.id);
     $("total").textContent=rows.length+" results";
   }
   $("list").innerHTML=html||empty("No matches");
@@ -194,6 +224,7 @@ function toolbar(){
     (tab==="files"?`<div class="seg">${button("source",state.sources.length===1?"Source":"Diff","diff",!preview?"on":"")}${button("preview","Preview","eye",preview?"on":"")}</div>`+
     button("review",done?"Reviewed":"Mark reviewed","check",done?"active":"primary","",done?"Reopen for review":"Mark reviewed"):count(feed().length));
   $("actions").innerHTML=tab==="files"?button("refs","References "+count(state.refs[file]?.length||0),"link",drawer==="refs"?"active":"")+
+    (warnings(file).length?button("warnings","Advisories "+count(warnings(file).length),"flag","warning-badge"):"")+
     button("notes","Comments "+count(notes(file).length),"chat",drawer==="notes"?"active":"")+
     button("new","Comment","plus","optional")+push+
     (solo>=0?button("all-sides","All sources","diff","border"):!preview&&state.sources.length>1?button("compact",compact?"Show all lines":"Hide unchanged","","border")+
@@ -211,8 +242,14 @@ function highlight(value, reference){
   if (a+b < 8) return esc(value);
   return esc(value.slice(0,a))+"<mark>"+esc(value.slice(a,value.length-b))+"</mark>"+esc(value.slice(value.length-b));
 }
+function warningButton(f) {
+  const c=thread(f.id), decided=decisionMatches(f,c?.decision);
+  const label=esc(f.rule_id)+" · "+(decided?verdict(c.decision):"Review advisory");
+  return button("line-notes",label+(c?.body?" "+icon("chat"):""),"flag","inline-warning",f.line);
+}
 function lines(f) {
-  const marked=new Set(notes(file).map(c=>c.line).filter(Boolean));
+  const flagged=warnings(file);
+  const marked=new Set(reviewItems(file).map(c=>c.line).filter(Boolean));
   if(solo>=0 && !f.columns[solo])return empty("File absent");
   const keep=new Set();
   for (const row of [...f.changes,focus,...[...marked].map(rowFor)]) {
@@ -236,7 +273,9 @@ function lines(f) {
       if(i!==state.base && text!==original) style=base?"edit":"add";
       const number=i===state.target ? button(marked.has(num)?"line-notes":"line",String(num),"",marked.has(num)?"ln has":"ln",num,
         (marked.has(num)?"Show comments on line ":"Comment on line ")+num):`<span class="ln">${num}</span>`;
-      return `<div class="cell ${solo>=0?"":style}">${number}<code>${solo>=0?esc(text):highlight(text,original)}</code></div>`;
+      const flags=i===state.target?flagged.filter(f=>f.line===num).map(warningButton).join(""):"";
+      const code=`<code>${solo>=0?esc(text):highlight(text,original)}</code>`;
+      return `<div class="cell ${solo>=0?"":style} ${flags?"flagged":""}">${number}${flags?`<div class="annotated">${flags}${code}</div>`:code}</div>`;
     }).join("")+"</div>";
   }
   return result||empty("Empty file");
@@ -269,6 +308,19 @@ function drawPage(){
       if(turn!==renderId)return;
       const box=page.querySelector(".previews");
       box.innerHTML=html.map((text,i)=>solo>=0&&solo!==i?"":`<article data-side="${i}">${text??empty("File absent")}</article>`).join("");
+      const blocks=[...box.querySelectorAll("[data-lines]")].reverse();
+      for(const f of warnings(file)){
+        if(!f.line)continue;
+        const block=blocks.find(el=>{
+          const [start,end]=el.dataset.lines.split(" ").map(Number);
+          return start<=f.line && f.line<=end;
+        });
+        if(!block)continue;
+        block.classList.add("flagged");
+        const anchor=block.closest("table,pre")||block;
+        if(anchor.matches("li,blockquote"))anchor.insertAdjacentHTML("afterbegin",warningButton(f));
+        else anchor.insertAdjacentHTML("beforebegin",warningButton(f));
+      }
       for(const link of box.querySelectorAll("a")){
         const href=link.getAttribute("href");
         if(/^https?:\/\//i.test(href)){link.target="_blank";link.rel="noopener noreferrer";continue;}
@@ -281,36 +333,103 @@ function drawPage(){
         }
       }
     }).catch(e=>notice(e.message));
-  } else if(focus>=0) $("r"+focus)?.scrollIntoView({block:"start",inline:"nearest"});
+  } else if(focus>=0) {
+    const row=$("r"+focus);
+    (row?.querySelector(".flagged")||row)?.scrollIntoView({block:"start",inline:"nearest"});
+  }
+}
+function context(f, radius=tab==="files"?0:2) {
+  const live=f.line && !f.stale && state.files[f.path]?.columns[state.target];
+  const lines=live || f.context?.lines || [f.sr7_text];
+  const first=live?1:f.context?.start||f.sr7_line;
+  const line=live?f.line:f.sr7_line, index=line-first;
+  const reason=f.stale?"Source changed or moved ambiguously. Refresh the scan.":f.outside?"Outside the Markdown comparison":"";
+  const status=reason?`<p class="muted">${reason}</p>`:"";
+  if(!line || lines[index]==null || (!live && !f.context && lines[index].length<2))return status;
+  const target=lines[index], before=f.recommendation?.before;
+  const at=before?target.indexOf(before):-1;
+  const marked=at<0?esc(target):esc(target.slice(0,at))+"<mark>"+esc(before)+"</mark>"+esc(target.slice(at+before.length));
+  const row=(i)=>`<div class="excerpt-row ${i===index?"hit":""}"><span>${i+first}</span><code>${i===index?marked:esc(lines[i])}</code></div>`;
+  let heading="";
+  if(live)for(let i=index;i>=0;i--){
+    const match=lines[i].match(/^#{1,6}\s+(.+)/);
+    if(match){heading=match[1];break;}
+  }
+  const start=Math.max(0,index-radius), end=Math.min(lines.length,index+radius+1);
+  const render=(a,b)=>lines.slice(a,b).map((_,i)=>row(a+i)).join("");
+  return status+`<div class="excerpt" data-radius="${radius}">
+    <div class="flex"><b>${esc(live?heading||"Target source":"Scan excerpt")}</b>${push}<small>Line ${line}</small></div>
+    ${render(start,end)}
+    ${live && (start || end<lines.length)?button("context","Show more lines","expand","more",f.id):""}
+    </div>`;
+}
+function recommendation(f,c){
+  const decision=c.decision, proposal=f?.recommendation;
+  if(!proposal && !decision)return "";
+  const current=proposal && decisionMatches(f,decision);
+  const previous=decision && !current;
+  const choice=proposal && !f.stale && !current;
+  const render=(p,edited,editable)=>`<strong>${esc(p.summary)}</strong>
+    ${p.reason?`<p>${esc(p.reason)}</p>`:""}
+    ${p.after!=null?`<div class="replacement">
+      <div class="flex"><small>${edited?"Your wording":"Proposed text"}</small>${push}
+      ${editable?button("revise","Edit proposal","pencil","border",c.id):""}</div>
+      <code>${esc(edited||p.after)}</code>
+      ${edited?`<details><summary>Original proposal</summary><code>${esc(p.after)}</code></details>`:""}
+    </div>`:""}`;
+  return `<div class="proposal">
+    ${previous?`<details><summary>${verdict(decision)} · Earlier recommendation</summary>${render(decision.recommendation,decision.edited_text,false)}</details>`:""}
+    ${proposal?`<div class="flex"><b>Recommendation</b>${push}${current?`<span class="pill">${verdict(decision)}</span>`:""}</div>
+      ${render(proposal,current && decision.edited_text,!f.stale)}`:""}
+    <div class="flex">
+    ${choice?button("accept","Accept","check","primary",c.id)+button("decline","Decline","close","border",c.id):""}
+    ${decision?button("clear","Undo decision","","border",c.id):""}
+    ${button("edit",c.body?"Edit comment or reply":"Comment","chat","border",c.id)}
+    ${choice||decision?"<small>Records your decision only. Files stay unchanged.</small>":""}</div></div>`;
 }
 function card(c) {
-  const f=finding(c.id), path=c.path;
+  const f=finding(c.id);
+  c=thread(c.id)||c;
+  const path=c.path;
   const commits = c.commits || [];
   const evidence = commits.length ? commits : [...(c.reply||"").matchAll(/\b[0-9a-f]{7,40}\b/g)].map(m=>m[0]).filter(h=>Object.keys(state.recent).some(k=>k.startsWith(h)));
-  const number = c.line ?? f?.line;
-  const caption = primaryPath(path)+(number?" · "+number:"");
-  const jump = Object.hasOwn(state.files,path) ? button("jump",esc(caption),"","path",c.id) : `<b>${esc(caption)}</b>`;
+  const number = f?f.line:c.line;
+  const caption = (f?path:primaryPath(path))+(number?" · "+number:"");
+  const jump = Object.hasOwn(state.files,path) ? button("jump",esc(caption),f?"diff":"","path",c.id,f?"View in comparison":"") : `<b>${esc(caption)}</b>`;
   return `<div class="thread" id="thread-${esc(c.id)}">
     <div class="flex">${c.rule_id?`<span class="pill">${esc(c.rule_id)}</span>`:""}${jump}
-    ${c.stale?'<small>Original line changed</small>':""}${c.status==="resolved"?'<small>Resolved</small>':""}</div>
-    ${f?`<p>${esc(f.message)}</p>`:""}
-    ${c.sr7_text && c.sr7_text.length>1?`<details ${f?"open":""}><summary>Source text</summary><blockquote>${esc(c.sr7_text)}</blockquote></details>`:""}
+    ${!f&&c.stale?'<small>Original line changed</small>':""}${c.status==="resolved"?'<small>Resolved</small>':""}</div>
+    ${f?`<p class="warning-text">${esc(f.message)}</p>${context(f)}`:""}
+    ${!f && c.sr7_text && c.sr7_text.length>1?`<details><summary>Source text</summary><blockquote>${esc(c.sr7_text)}</blockquote></details>`:""}
     ${c.rule_id&&state.rules[c.rule_id]?`<details><summary>Review criterion</summary>${esc(state.rules[c.rule_id])}</details>`:""}
-    ${c.body?`<p>${esc(c.body)}</p>`:""}
+    ${recommendation(f,c)}
+    ${c.body?`<p>${c.rule_id?"<b>Comment</b> · ":""}${esc(c.body)}</p>`:""}
     ${c.reply?`<div class="reply"><b>Reply</b><p>${esc(c.reply)}</p></div>`:""}
-    <div class="flex">${button("edit",c.body?"Edit or reply":"Comment","chat","border",c.id)}
+    <div class="flex">${f?.recommendation||c.decision?"":button("edit",c.body?"Edit or reply":"Comment","chat","border",c.id)}
+    ${c.etag||f?.review_id?button("candidate","Lint candidate","flag","",f?.review_id||c.id):""}
     ${evidence.map(h=>button("commit",(commits.length?"":"Cited ")+esc(h.slice(0,9)),"link","",h,"View commit")).join("")}
     ${push}<small>${esc(c.created?.slice(0,10))}</small></div></div>`;
 }
-function drawPanel(line=null) {
-  panel.hidden=!drawer;
-  if(!drawer)return;
+function drawPanel(line=panelLine) {
+  const activeLine=line||panelLine;
+  const marker=activeLine && page.querySelector(`.inline-warning[data-value="${activeLine}"]`);
+  const top=marker?.getBoundingClientRect().top;
+  panelLine=drawer==="notes"?line:null;
   const refs=drawer==="refs";
+  const advisory=drawer==="warnings" || (!refs && warnings(file).some(f=>!panelLine||f.line===panelLine));
+  panel.classList.toggle("advisory",advisory);
+  panel.hidden=!drawer;
+  if(marker){
+    page.scrollTop+=marker.getBoundingClientRect().top-top;
+    marker.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
+  writeUrl();
+  if(!drawer)return;
   const content=refs ? (state.refs[file]||[]).map(([path,n,kind,text])=>
     button("ref",`<b>${esc(primaryPath(path))}</b><small> · ${n} · ${kind}</small><p>${esc(text)}</p>`,"","jump",JSON.stringify([path,n]))).join("") :
-    notes(file).filter(c=>!line||c.line===line).map(card).join("");
-  panel.innerHTML=`<div class="flex"><b>${refs?"Incoming references":line?"Line "+line:"File discussions"}</b>${push}
-    ${refs?"":button("line","Comment","plus","",line||"")}${button("close","","close","","","Close panel")}</div>`+(content||empty(refs?"No incoming references":"Start a discussion"));
+    (drawer==="warnings"?warnings(file):reviewItems(file)).filter(c=>!panelLine||c.line===panelLine).map(card).join("");
+  panel.innerHTML=`<div class="flex"><b>${refs?"Incoming references":drawer==="warnings"?"File advisories":panelLine?"Line "+panelLine:"File discussions"}</b>${push}
+    ${refs||drawer==="warnings"?"":button("line",advisory?"Separate comment":"Comment","plus","",panelLine||"")}${button("close","","close","","","Close panel")}</div>`+(content||empty(refs?"No incoming references":"Start a discussion"));
   panel.scrollTop=0;
 }
 function dialog(title,body,cls=""){
@@ -318,12 +437,73 @@ function dialog(title,body,cls=""){
   modal.innerHTML=`<div class="flex"><h2>${esc(title)}</h2>${push}${button("cancel","","close","","","Close")}</div>${body}`;
   modal.showModal();
 }
+async function candidate(id){
+  const row=await api("/candidate",{id});
+  const fields=[
+    ["Prior lesson",row.lesson.note],...Object.entries(row.criteria),["Review anchor",row.anchor],
+    ["Proposal",row.proposal.summary],["Suggested text",row.proposal.after],
+    ["Decision",row.decision.choice],["Accepted wording",row.decision.edited_text],
+    ["Comment",row.comment],["Previous reply",row.previous_reply],["Reply",row.reply]
+  ];
+  const command=row.stage==="eligible"?"--adopt":["adopted","revisit"].includes(row.stage)?"--withdraw":"";
+  dialog("Lint candidate",`
+    <small>${esc(row.path)} · ${esc(id)}</small>
+    <div class="proposal"><span class="pill">${esc(row.stage)}</span><p>${esc(row.advice)}</p></div>
+    ${fields.filter(([,value])=>value).map(([label,value])=>`<b>${esc(label)}</b><blockquote>${esc(value)}</blockquote>`).join("")}
+    <h3>Commit evidence</h3>
+    ${row.evidence.map(e=>`<details ${row.evidence.length===1?"open":""}><summary>${esc(e.kind)} · ${esc((e.commit||e.ref).slice(0,10))} · ${esc(e.result)}</summary>
+      <pre>${esc(e.diff||"No target file diff available.")}${e.truncated?"\n… truncated":""}</pre>
+      ${row.stage==="verify" && e.result==="replacement verified"?button("link-evidence","Review commit link…","link","border",JSON.stringify([id,e.commit])):""}
+    </details>`).join("")||'<p>No linked or matching commit yet.</p>'}
+    ${row.stage==="eligible"?`<h3>Warn if this line returns</h3><pre>${esc(row.rule.removed)}</pre>`:""}
+    ${command && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(id)?`<p>Local to this repository. Leaves CI unchanged.</p><pre>skill-ci review ${command} ${esc(id)}</pre>`:""}
+    <p class="muted">For a broader rule, check other callers and exceptions. Test a violation and a valid alternative.</p>`,"diff");
+}
+function revise(id){
+  const f=finding(id), old=thread(id);
+  const original=f.recommendation.after;
+  const prior=decisionMatches(f,old?.decision) && old.decision.edited_text;
+  dialog("Edit proposal",`
+    <small>${esc(f.path)}${f.line?" · Line "+f.line:""}</small>
+    <p>${esc(f.recommendation.summary)}</p>
+    <form>
+      <label>Your wording<textarea name="wording" required rows="6"></textarea></label>
+      <details><summary>Original proposal</summary><blockquote>${esc(original)}</blockquote></details>
+      <p class="muted">Saves your wording in this discussion. The source file stays unchanged.</p>
+      <div role="alert"></div>
+      <div class="flex">${button("reset-proposal","Restore original")}${push}
+        ${button("cancel","Cancel","","border")}<button type="submit" class="primary"></button></div>
+    </form>`,"revision");
+  const form=modal.querySelector("form"), input=form.elements.wording;
+  const reset=form.querySelector("[data-act=reset-proposal]"), submit=form.querySelector("[type=submit]");
+  const update=()=>{
+    reset.disabled=input.value===original;
+    submit.textContent=reset.disabled?"Accept original":"Accept with edits";
+    submit.disabled=!input.value.trim();
+  };
+  input.value=prior||original;
+  input.oninput=update;
+  reset.onclick=()=>{input.value=original;update();input.focus();};
+  update();
+  input.focus();
+  input.setSelectionRange(0,0);
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    submit.disabled=true;
+    try{
+      await save({action:"decision",id,choice:"accept",edited_text:input.value,etag:old?.etag});
+      modal.close();
+      notice("Wording saved. No source files changed.");
+    }catch(e){form.querySelector('[role=alert]').textContent=e.message;update();}
+  };
+}
 function edit(id,line){
   const old=thread(id), f=finding(id), source=old||f;
   const text=source?.sr7_text ?? (line ? current().columns[state.target][line-1] : "");
   dialog(source?.rule_id?"Review "+source.rule_id:old?"Edit discussion":line?"Comment on line "+line:"Comment on file",
     `<small>${esc(source?.path||file)}</small>${text?`<blockquote>${esc(text)}</blockquote>`:""}
-    <form><label>Comment<textarea name="body" required>${esc(old?.body)}</textarea></label>
+    ${f?.recommendation?`<p><b>Recommendation</b> · ${esc(f.recommendation.summary)}</p>`:""}
+    <form><label>Comment<textarea name="body" ${old?.decision?"":"required"}>${esc(old?.body)}</textarea></label>
     <label>Reply<textarea name="reply" placeholder="What did we decide, and why?">${esc(old?.reply)}</textarea></label>
     <label>Commits <small>Optional · space-separated hashes</small>
     <input name="commits" list="commits" autocomplete="off" value="${esc((old?.commits||[]).join(" "))}"></label>
@@ -332,7 +512,7 @@ function edit(id,line){
     <select name="status" aria-label="Status">${options([["open","Open"],["resolved","Resolved"]],old?.status)}</select>
     <button type="submit" class="primary">Save</button></div></form>`);
   const form=modal.querySelector("form");
-  form.elements[old?"reply":"body"].focus();
+  form.elements[old?.body?"reply":"body"].focus();
   form.onsubmit=async e=>{
     e.preventDefault();
     const fields=Object.fromEntries(new FormData(form));
@@ -365,7 +545,7 @@ async function action(act,value){
     case "file":go(value);break;
     case "ref":go(...JSON.parse(value));break;
     case "scroll":document.body.classList.remove("menu");$("thread-"+value)?.scrollIntoView({block:"start"});break;
-    case "jump":{const c=thread(value)||finding(value);go(c.path,c.line||finding(value)?.line);break;}
+    case "jump":{const c=finding(value)||thread(value);go(c.path,c.line);break;}
     case "next":step(1);break;
     case "prev":step(-1);break;
     case "next-change":change(1);break;
@@ -373,11 +553,27 @@ async function action(act,value){
     case "source":case "preview":preview=act==="preview";drawPage();break;
     case "compact":compact=!compact;drawPage();break;
     case "expand":compact=false;focus=Number(value);drawPage();break;
-    case "refs":case "notes":case "close":
-      drawer=drawer===act||act==="close"?"":act;toolbar();drawPanel();break;
+    case "refs":case "notes":case "warnings":case "close":
+      drawer=drawer===act||act==="close"?"":act;toolbar();drawPanel(null);break;
     case "line-notes":drawer="notes";toolbar();drawPanel(Number(value));break;
     case "new":case "line":edit(null,Number(value)||null);break;
     case "edit":edit(value);break;
+    case "revise":revise(value);break;
+    case "candidate":await candidate(value);break;
+    case "link-evidence":{
+      const [id,sha]=JSON.parse(value);
+      modal.close();
+      edit(id);
+      const commits=modal.querySelector("[name=commits]");
+      commits.value=[...new Set([...(thread(id).commits||[]),sha])].join(" ");
+      commits.focus();
+      break;
+    }
+    case "accept":case "decline":case "clear":{
+      await save({action:"decision",id:value,choice:act,etag:thread(value)?.etag});
+      notice(act==="clear"?"Decision removed":"Decision saved. No source files changed.");
+      break;
+    }
     case "delete":
       if(confirm("Delete this discussion and its reply?")){
         await save({action:"delete",id:value,etag:thread(value).etag});modal.close();
@@ -399,11 +595,21 @@ async function action(act,value){
 }
 document.addEventListener("click", e=>{
   const btn=e.target.closest("[data-act]");
+  if(btn?.dataset.act==="context"){
+    const f=finding(btn.dataset.value);
+    const block=btn.closest(".excerpt");
+    const top=block.querySelector(".hit").getBoundingClientRect().top;
+    const area=btn.closest("#panel,#page");
+    const parent=block.closest(".thread");
+    block.outerHTML=context(f,Number(block.dataset.radius)+3);
+    area.scrollTop+=parent.querySelector(".hit").getBoundingClientRect().top-top;
+    return;
+  }
   if(btn)action(btn.dataset.act,btn.dataset.value).catch(e=>notice(e.message));
 });
 $("query").oninput=()=>{drawList();if(tab!=="files")drawPage();};
 $("profiles").onchange=e=>load(e.target.value);
-$("refresh").innerHTML=icon("refresh");
+$("refresh").insertAdjacentHTML("afterbegin",icon("refresh"));
 $("refresh").onclick=()=>load(state?.name,true);
 $("search").firstElementChild.innerHTML=icon("find");
 $("export").onclick=()=>{
@@ -413,13 +619,14 @@ $("export").onclick=()=>{
   a.download="review-comments.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 };
 $("help").onclick=()=>dialog("Review shortcuts",`<p>Click a target line number to start a discussion. A filled number opens its comments.</p>
+  <p>Amber markers open advisories in the diff and preview. Accept or decline a recommendation to record your decision in its discussion. You can undo it or add a comment. Only the discussion changes.</p>
   <p><kbd>/</kbd> Search files and text &nbsp; <kbd>j</kbd> <kbd>k</kbd> Next or previous file</p>
   <p><kbd>n</kbd> <kbd>p</kbd> Next or previous block &nbsp; <kbd>v</kbd> Preview</p>
   <p><kbd>r</kbd> Toggle reviewed &nbsp; <kbd>c</kbd> Comment &nbsp; <kbd>Esc</kbd> Close</p>
   <p>Green marks additions. Yellow marks edits. Red marks lines absent from another source. Stripes indicate a gap.</p>
-  <p>Refresh reloads source snapshots and local review data. Comments stay local. No repository files are edited.</p>`);
+  <p>Rebuild / reload rereads the compared files, local comments and saved advisory scan. It leaves the repository unchanged.</p>`);
 document.onkeydown=e=>{
-  if(e.key==="Escape"){drawer="";panel.hidden=true;document.body.classList.remove("menu");return;}
+  if(e.key==="Escape"){if(!modal.open && drawer){drawer="";drawPanel();toolbar();}document.body.classList.remove("menu");return;}
   if(!state||modal.open||e.metaKey||e.altKey||e.ctrlKey||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
   if(e.key==="/"){e.preventDefault();document.body.classList.add("menu");$("query").focus();}
   if(e.key==="?")$("help").click();
