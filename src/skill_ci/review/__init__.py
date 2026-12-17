@@ -19,7 +19,8 @@ STATIC = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/cs
 
 class Workspace:
     def __init__(self, args, cache):
-        settings = resolve(args)
+        settings = resolve(args.loaded, getattr(args, "skills_dir", None), config=args.config, profile=args.profile,
+                           repo=args.repo, state_dir=args.state_dir, comments=args.comments, advisories=args.advisories)
         self.profiles = settings.profiles
         self.initial = settings.initial
         self.root = settings.state

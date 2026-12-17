@@ -610,6 +610,17 @@ class HandOffTests(PinTestCase):
         self.attempts("--offline")
         self.assertEqual(list(self.scratch.iterdir()), [])
 
+    def test_staged_comment_warns_once_after_the_banner_across_handoff(self) -> None:
+        """OC-8. add a non-blocking warning for open comments on changed files when the review history is available, and stay silent when it isn't."""
+        write(self.root / "skill-ci/review.toml", f'[repositories."{self.consumer}/.git"]\ncomments = "comments.json"\n')
+        write(self.root / "skill-ci/comments.json", json.dumps([dict(id="a", path="example/SKILL.md", body="Private", status="open")]))
+        installed = fake_git_install(self.root / "installed by uv", self.commits["v0.10.0"])
+        result = self.skill_ci("check", "--fast", XDG_CONFIG_HOME=str(self.root), FAKE_UV_CHILD=str(installed),
+                               FAKE_UV_COMMAND=str(INSTALLED_COMMAND))
+        self.handed_off(result, self.commits["v0.10.0"], "check", "--fast", status=0)
+        self.assertEqual(result.stderr.splitlines()[0], self.banner)
+        self.assertEqual(result.stderr.count("skills/example/SKILL.md: 1 open review comment"), 1)
+
     def test_a_pin_on_another_commit_hands_off_once_and_the_child_reports_an_unknown_key(self) -> None:
         self.pin("v0.10.0", 'skils_dir = "skills"')
         installed = fake_git_install(self.root / "installed by uv", self.commits["v0.10.0"])

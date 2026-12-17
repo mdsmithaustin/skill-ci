@@ -74,6 +74,7 @@ def private_settings(key: str):
 
 @dataclass
 class Settings:
+    root: Path
     initial: str
     profiles: dict
     state: Path
@@ -81,12 +82,13 @@ class Settings:
     advisories: Path | None
 
 
-def resolve(args) -> Settings:
+def resolve(loaded, skills_dir=None, *, config=None, profile=None, repo=(), state_dir=None,
+            comments=None, advisories=None) -> Settings:
     cwd = Path.cwd()
-    if args.config:
-        root = args.config.resolve().parent
-    elif args.loaded:
-        root = args.loaded.path.parent.resolve()
+    if config:
+        root = config.resolve().parent
+    elif loaded:
+        root = loaded.path.parent.resolve()
     else:
         root = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()
                      or (p / ".skill-review.toml").is_file()), cwd)
@@ -94,22 +96,23 @@ def resolve(args) -> Settings:
     local = private_settings(key)
     shared = root / ".skill-review.toml"
     fallback = local.get("fallback") if not shared.exists() else None
-    path = args.config or fallback or shared
+    path = config or fallback or shared
     folder = Path("skills")
-    if not path.exists() and args.loaded and hasattr(args, "skills_dir"):
-        folder = (cwd / args.skills_dir).resolve().relative_to(root)
-    if (not args.loaded and not (root / ".git").exists() and not (root / folder).exists()
+    if not path.exists() and skills_dir is not None:
+        folder = (cwd / skills_dir).resolve().relative_to(root)
+    if (not loaded and not (root / ".git").exists() and not (root / folder).exists()
             and ((root / "SKILL.md").is_file() or any(root.glob("*/SKILL.md")))):
         folder = Path(".")
-    default, choices = profiles(path, args.repo, str(folder), root=root, mirrors=local.get("mirrors"),
-                                required=bool(args.config or fallback))
-    initial = args.profile or (None if args.config else local.get("default")) or default
+    default, choices = profiles(path, repo, str(folder), root=root, mirrors=local.get("mirrors"),
+                                required=bool(config or fallback))
+    initial = profile or (None if config else local.get("default")) or default
     if initial not in choices:
         raise ValueError("Choose a profile from " + ", ".join(choices))
     state_home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    state = args.state_dir or state_home / "skill-ci/reviews" / digest(key)[:20]
-    comments = args.comments or (None if args.state_dir else local.get("comments"))
-    if not args.comments and comments and not comments.is_file():
-        raise ValueError(f"Configured review history is missing: {comments}")
-    return Settings(initial, choices, state, comments or state / "comments.json",
-                    args.advisories or local.get("advisories"))
+    state = state_dir or state_home / "skill-ci/reviews" / digest(key)[:20]
+    if not comments and not state_dir:
+        comments = local.get("comments")
+        if comments and not comments.is_file():
+            raise ValueError(f"Configured review history is missing: {comments}")
+    return Settings(root, initial, choices, state, comments or state / "comments.json",
+                    advisories or local.get("advisories"))
