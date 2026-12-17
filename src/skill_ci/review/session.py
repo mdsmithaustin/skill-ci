@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -20,6 +19,13 @@ def read(path, fallback):
 def write(path, data):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     files.atomic_write(path, (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode())
+
+
+def read_discussions(path):
+    data = read(path, [])
+    if not isinstance(data, list) or not all(isinstance(c, dict) and {"id", "path", "body"} <= c.keys() for c in data):
+        raise ValueError("expected an array of viewer comments")
+    return data
 
 
 class Session:
@@ -109,10 +115,7 @@ class Session:
                     sr7_text=lines[number - 1] if valid and not stale else None)
 
     def discussions(self):
-        data = read(self.comment_file, [])
-        if not isinstance(data, list) or not all(isinstance(c, dict) and {"id", "path", "body"} <= c.keys() for c in data):
-            raise ValueError("expected an array of viewer comments")
-        return data
+        return read_discussions(self.comment_file)
 
     def state(self, entries=None):
         if entries is None:
@@ -158,6 +161,8 @@ class Session:
         return full
 
     def change(self, data):
+        import fcntl
+
         if data.get("version") != self.version:
             raise ValueError("Snapshot changed. Reload before saving.")
         # Atomic writes replace the file inode. Lock its parent across the read and update.

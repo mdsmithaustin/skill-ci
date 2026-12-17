@@ -75,6 +75,24 @@ upstream = "~/src/team-skills"
 
 Use an existing comments file for the private mapping. A missing configured file raises an error to prevent a silent split in the history. Paths in the private mapping resolve relative to that file. The fallback is a local copy of the shared profile file for older branches where it does not exist. Relative repository paths **inside the fallback** resolve against the active checkout, so the target follows the current worktree. The current checkout's own profile file wins over the fallback. Explicit CLI options override the private settings.
 
+## Open comments on changed files
+
+Run `skill-ci check` to see which changed files still have open comments. The installed launcher reads the same private history as the viewer, even when the repository pins an older version for checks. If the history is missing or unreadable, the launcher stays silent.
+
+For example, editing a file with two open comments writes one warning to standard error.
+
+```text
+skill-ci: warning: skills/demo/SKILL.md: 2 open review comments
+```
+
+The count includes comments with text and no recorded status. An edit anywhere in the file counts. A reply alone leaves a comment open. To close it, open `skill-ci review`, edit the discussion, and choose **Resolved**. Resolved threads and proposal decisions without a comment do not count.
+
+A full local check compares the working tree with HEAD and includes untracked files that Git does not ignore. `skill-ci check --fast` uses staged changes only.
+
+On GitHub Actions, a full check uses the merge base with the pull request's base commit or the push event's `before` commit. If the checkout lacks the required history, the launcher checks local changes only. It never fetches commits for this warning.
+
+The warning leaves the check count and exit status unchanged. The launcher keeps comment text and replies out of logs. Keep private history off shared runners. A runner without that history skips the warning.
+
 ## Read a change
 
 - Read the dots beside each file in pane order, skipping the base. In a three-way comparison with a center base, the first dot compares the left pane to the center and the second compares the right pane to the center. Gold means changed, green means new, gray means identical and a dashed ring means missing. Hover for the source names. **All files** includes files absent from the target.

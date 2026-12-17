@@ -26,6 +26,12 @@ class Source:
     base: bool
     target: bool
 
+    def roots(self) -> dict[str, str]:
+        roots = {str(PurePosixPath(self.path)): ""}
+        if self.agents:
+            roots[str(PurePosixPath(self.agents))] = "agents/"
+        return roots
+
 
 def profiles(path: Path, overrides: list[str], skills_dir: str = "skills", *, required=False,
              root: Path | None = None, mirrors: dict[str, str] | None = None):
@@ -94,9 +100,13 @@ def profiles(path: Path, overrides: list[str], skills_dir: str = "skills", *, re
     return default, result
 
 
-def git(directory: Path, *args: str, stdin=None) -> bytes:
+def git(directory: Path, *args: str, stdin=None, local_check=False) -> bytes:
     env = {k: v for k, v in os.environ.items()
            if k not in {"GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_PREFIX"}}
+    if local_check:
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        if "GIT_INDEX_FILE" in os.environ:
+            env["GIT_INDEX_FILE"] = os.environ["GIT_INDEX_FILE"]
     try:
         proc = children.run(["git", "--no-optional-locks", "--literal-pathspecs", *args],
                             cwd=directory, stdin=stdin, capture=True, timeout=90,
@@ -160,9 +170,7 @@ def load(source: Source, cache: Path, *, allow_empty=False, previous=None):
         git(repo, "init", "--bare", "--quiet")
         git(repo, "fetch", "--quiet", "--depth=1", "--no-tags", "--", source.repo, source.ref)
         ref = "FETCH_HEAD"
-    roots = {str(PurePosixPath(source.path)): ""}
-    if source.agents:
-        roots[str(PurePosixPath(source.agents))] = "agents/"
+    roots = source.roots()
     revision = None
     if ref != "WORKTREE" or (repo / ".git").exists():
         try:

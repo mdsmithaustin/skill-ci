@@ -45,6 +45,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise
             announce(loaded.pin, resolved)
             if resolved.commit != running:
+                if arguments[:1] == ["check"]:
+                    warn_before_handoff(loaded, arguments[1:])
                 pin.rerun(loaded.pin, resolved.commit, arguments)
         if loaded is not None and loaded.unknown_keys:
             raise config.ConfigError(loaded.path, loaded.unknown_keys)
@@ -53,7 +55,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not child and not announced:
             print(identity, file=sys.stderr)
         settings = {} if loaded is None else loaded.settings
-        return namespace.handler(argparse.Namespace(**settings | vars(namespace), loaded=loaded))
+        namespace = argparse.Namespace(**settings | vars(namespace), loaded=loaded)
+        if namespace.command == "check" and not child:
+            from skill_ci.review.open_comments import warn
+            warn(loaded, getattr(namespace, "skills_dir", None), namespace.fast)
+        return namespace.handler(namespace)
     except (config.ConfigError, pin.PinError) as error:
         report(error)
         return 2
@@ -134,8 +140,7 @@ def build_parser(identity: str) -> argparse.ArgumentParser:
     add_options(subcommand("validate", validate, "validate every manifest with the pinned harness"), CheckOptions, MANIFESTS)
     add_options(subcommand("audit", audit, "run the readiness audit on every manifest"), CheckOptions, MANIFESTS)
     check_parser = subcommand("check", check, "run the model-free checks that CI runs, inside a git repository")
-    add_options(check_parser, CheckOptions, tuple(field.name for field in fields(CheckOptions)))
-    check_parser.add_argument("--fast", action="store_true", default=False, help="run only the PII scan of staged files and the lint checks; --evals-dir, --require-*, and --package are ignored")
+    add_check_options(check_parser)
     trigger_parser = subcommand("trigger", trigger, "run the trigger matrix for one skill on the host's logins (paid)")
     trigger_parser.add_argument("skill", type=Path, help="skill directory, such as skills/my-skill")
     add_options(trigger_parser, TriggerOptions, ("evals_dir", "out", "runs", "matrix_model", "codex_cmd"))
@@ -150,6 +155,24 @@ def build_parser(identity: str) -> argparse.ArgumentParser:
     add_options(init_parser, CheckOptions, ("skills_dir", "evals_dir"))
     subcommand("update", update, f"move an exact-tag version in {config.FILE_NAME} to the newest release tag, keeping comments and other keys; on latest or main, refresh the cached commit")
     return parser
+
+
+def add_check_options(check_parser: argparse.ArgumentParser) -> None:
+    add_options(check_parser, CheckOptions, tuple(field.name for field in fields(CheckOptions)))
+    check_parser.add_argument("--fast", action="store_true", default=False, help="run only the PII scan of staged files and the lint checks; --evals-dir, --require-*, and --package are ignored")
+
+
+def warn_before_handoff(loaded: config.Config, arguments: list[str]) -> None:
+    # The pinned command owns validation and can accept flags unknown to this launcher.
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False, allow_abbrev=False, argument_default=argparse.SUPPRESS)
+    add_check_options(parser)
+    try:
+        args, unknown = parser.parse_known_args(arguments)
+    except argparse.ArgumentError:
+        return
+    if not unknown:
+        from skill_ci.review.open_comments import warn
+        warn(loaded, getattr(args, "skills_dir", loaded.settings.get("skills_dir")), args.fast)
 
 
 def add_options(parser: argparse.ArgumentParser, options_type: type, names: Sequence[str]) -> None:

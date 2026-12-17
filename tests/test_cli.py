@@ -18,7 +18,7 @@ from unittest import mock
 
 from skill_ci import cli, suite
 from skill_ci.checks import package
-from support import ENVIRONMENT, INSTALLED_COMMAND, PLANTED_EMAIL, REPOSITORY, FakeHarness, case, git, manifest, run_in_a_broken_cwd, skill_ci, write, write_skill
+from support import ENVIRONMENT, INSTALLED_COMMAND, ISOLATED_GIT, PLANTED_EMAIL, REPOSITORY, FakeHarness, case, git, manifest, run_in_a_broken_cwd, skill_ci, write, write_skill
 
 
 def lines(result: subprocess.CompletedProcess[str]) -> list[str]:
@@ -636,6 +636,76 @@ class LintTests(ConsumerTestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(lines(result), extra + [f"checks run: {count}; failed: 0"])
                 self.assertFalse(marker.exists())
+
+
+class ReviewWarningTests(ConsumerTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.env = {**ENVIRONMENT, **ISOLATED_GIT, "XDG_CONFIG_HOME": str(self.root.parent),
+                    "XDG_STATE_HOME": str(self.root.parent / "state"), "GITHUB_EVENT_PATH": ""}
+        self.file = write_skill(self.root / "skills/demo") / "SKILL.md"
+        write_skill(self.root / "skills/other")
+        git("add", "skills", cwd=self.root)
+        git("commit", "-qm", "Initial", cwd=self.root, env=self.env)
+        self.file.write_text(self.file.read_text() + "\nNew line.\n")
+        self.comment = dict(id="a", path="demo/SKILL.md", body="Private wording", status="open", sr7_line=1)
+        self.config = write(self.root.parent / "skill-ci/review.toml",
+                            f'[repositories."{self.root}/.git"]\ncomments = "private.json"\n')
+        self.history = self.config.parent / "private.json"
+
+    def test_open_comments_on_changed_files(self) -> None:
+        """OC-1, OC-2, OC-6, OC-13. add a non-blocking warning for open comments on changed files when the review history is available, and stay silent when it isn't."""
+        self.history.write_text(json.dumps([self.comment, dict(self.comment, id="b"), dict(self.comment, id="c", status="resolved")]))
+        for flags, code in [((), 0), (("--require-manifests",), 1)]:
+            with self.subTest(flags=flags):
+                result = skill_ci("check", *flags, cwd=self.root, env=self.env)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(f"checks run: 4; failed: {code}", result.stdout)
+                warnings = [line for line in result.stderr.splitlines() if "open review comment" in line]
+                self.assertEqual(warnings, ["skill-ci: warning: skills/demo/SKILL.md: 2 open review comments"])
+                self.assertNotIn("Private wording", result.stdout + result.stderr)
+                self.assertNotIn("private.json", result.stdout + result.stderr)
+
+    def test_no_matching_or_usable_history_is_silent(self) -> None:
+        """OC-3, OC-4, OC-5, OC-12. add a non-blocking warning for open comments on changed files when the review history is available, and stay silent when it isn't."""
+        closed = dict(self.comment, status="resolved")
+        unchanged = dict(self.comment, id="b", path="other/SKILL.md")
+        for history in (None, "{", "[null]", "[]", json.dumps([closed, unchanged])):
+            with self.subTest(history=history):
+                if history is not None:
+                    self.history.write_text(history)
+                result = skill_ci("check", cwd=self.root, env=self.env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("warning", result.stderr)
+                self.assertNotIn("private.json", result.stderr)
+                self.assertNotIn("review", result.stderr)
+
+    def test_fast_uses_staged_files_and_default_review_history(self) -> None:
+        """OC-8. add a non-blocking warning for open comments on changed files when the review history is available, and stay silent when it isn't."""
+        self.config.unlink()
+        result = skill_ci("review", "--summary", cwd=self.root, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        history = Path(result.stdout.split("Local discussion file: ")[1].splitlines()[0])
+        write(history, json.dumps([self.comment]))
+        unstaged = skill_ci("check", "--fast", cwd=self.root, env=self.env)
+        self.assertNotIn("open review comment", unstaged.stderr)
+        staged = self.skill_ci("check", "--fast", env=self.env)
+        self.assertEqual(staged.returncode, 0, staged.stderr)
+        self.assertIn("skills/demo/SKILL.md: 1 open review comment", staged.stderr)
+        self.assertIn("checks run: 3; failed: 0", staged.stdout)
+
+    def test_ci_compares_a_clean_checkout_with_the_event_base(self) -> None:
+        """OC-7. add a non-blocking warning for open comments on changed files when the review history is available, and stay silent when it isn't."""
+        base = git("rev-parse", "HEAD", cwd=self.root)
+        git("commit", "-qam", "Changed", cwd=self.root, env=self.env)
+        self.history.write_text(json.dumps([self.comment]))
+        for event in ({"pull_request": {"base": {"sha": base}}}, {"before": base}):
+            with self.subTest(event=event):
+                payload = write(self.root.parent / "event.json", json.dumps(event))
+                env = {**self.env, "CI": "true", "GITHUB_EVENT_PATH": str(payload)}
+                result = skill_ci("check", cwd=self.root, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("skills/demo/SKILL.md: 1 open review comment", result.stderr)
 
 
 class FastCheckTests(ConsumerTestCase):
