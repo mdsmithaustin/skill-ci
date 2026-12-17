@@ -53,6 +53,7 @@ class Session:
         report = read(advisories, {}) if advisories else {}
         self.rules = report.get("rules", {})
         self.lessons = report.get("lessons", {})
+        self.has_scan = advisories is not None
         self.scan_head = report.get("head")
         self.scan_findings = [self.locate(issue) for issue in report.get("findings", [])]
         self.git_cache = {}, {}, {}
@@ -142,7 +143,7 @@ class Session:
     def snapshot(self):
         return dict(name=self.name, sources=self.sources, target=self.target, base=self.base, version=self.version,
                     files=self.files, refs=self.refs, findings=self.findings, exceptions=self.exceptions,
-                    rules=self.rules, scanHead=self.scan_head,
+                    rules=self.rules, hasScan=self.has_scan, scanHead=self.scan_head,
                     recent=self.recent, **self.state())
 
     def commit(self, value, linked=()):
@@ -225,7 +226,7 @@ class Session:
             if choice == "clear" and existing and item.get("decision"):
                 del item["decision"]
                 item["updated"] = now
-                if not item["body"] and not item.get("reply") and not item.get("commits"):
+                if item.get("status") == "open" and not (item["body"] or item.get("reply") or item.get("commits")):
                     entries.remove(item)
             elif choice in ("accept", "decline") and proposal:
                 if finding["stale"] or (item["path"], item.get("rule_id")) != (finding["path"], finding["rule_id"]):
@@ -248,7 +249,8 @@ class Session:
             entries.remove(existing)
         elif data.get("action") == "comment":
             body, reply = data.get("body"), data.get("reply", "")
-            if not isinstance(body, str) or not (body.strip() or item.get("decision")) or not isinstance(reply, str):
+            body_optional = item.get("decision") or item.get("body") == ""
+            if not isinstance(body, str) or not (body.strip() or body_optional) or not isinstance(reply, str):
                 raise ValueError("Please enter a comment.")
             hashes = data.get("commits", [])
             if not isinstance(hashes, list) or len(hashes) > 50:

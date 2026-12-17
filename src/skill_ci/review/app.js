@@ -407,7 +407,8 @@ function toolbar(){
     button("prev-change","","up","","","Previous change")+`<small>${f.changes.length} changed lines</small>`+button("next-change","","down","","","Next change"):"")+
     button("prev","","left","border","","Previous file")+button("next","","right","border","","Next file"):
     tab==="chat"?"Comments, replies and linked commits in this comparison.":
-    !state.scanHead?"No snapshot supplied. Start with --advisories FILE to load warnings.":`Snapshot ${esc(state.scanHead.slice(0,9))} · ${state.scanHead===state.sources[state.target].revision?"Advisory only":"Target revision changed. Refresh the scan."}`;
+    !state.hasScan?"No snapshot supplied. Start with --advisories FILE to load warnings.":
+    !state.scanHead?"Snapshot loaded without a target revision.":`Snapshot ${esc(state.scanHead.slice(0,9))} · ${state.scanHead===state.sources[state.target].revision?"Advisory only":"Target revision changed. Refresh the scan."}`;
 }
 
 function highlight(value, reference){
@@ -758,7 +759,7 @@ function edit(id,line,end=line){
   dialog(source?.rule_id?"Review "+source.rule_id:old?"Edit discussion":choices.length?"Comment on block":line?"Comment on line "+line:"Comment on file",
     `<small>${esc(source?.path||file)}</small>${text?`<blockquote>${esc(text)}</blockquote>`:""}
     ${f?.recommendation?`<p><b>Recommendation</b> · ${esc(f.recommendation.summary)}</p>`:""}
-    <form>${choices.length?`<label>Source line<select name="sourceLine">${options(choices,String(line))}</select></label>`:""}<label>Comment<textarea name="body" ${old?.decision?"":"required"}>${esc(old?.body)}</textarea></label>
+    <form>${choices.length?`<label>Source line<select name="sourceLine">${options(choices,String(line))}</select></label>`:""}<label>Comment<textarea name="body" ${old?.decision||old?.body===""?"":"required"}>${esc(old?.body)}</textarea></label>
     <label>Reply<textarea name="reply" placeholder="What did we decide, and why?">${esc(old?.reply)}</textarea></label>
     <label>Commits <small>Optional · space-separated hashes</small>
     <input name="commits" list="commits" autocomplete="off" value="${esc((old?.commits||[]).join(" "))}"></label>

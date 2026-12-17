@@ -361,6 +361,43 @@ old = "../.."
         with self.assertRaises(ValueError):
             refreshed.change({**post, "etag": record["etag"]})
 
+    def test_snapshot_distinguishes_a_scan_without_a_revision_from_no_scan(self):
+        report = self.root / "scan.json"
+        report.write_text(json.dumps({"findings": []}))
+        for options, supplied in (([], False), (["--advisories", str(report)], True)):
+            with self.subTest(supplied=supplied):
+                snapshot = self.workspace(*options).request("/snapshot", {}, None)
+                self.assertIsNone(snapshot["scanHead"])
+                self.assertEqual(snapshot["hasScan"], supplied)
+
+    def test_undo_decision_preserves_resolution_without_a_comment(self):
+        report = self.root / "scan.json"
+        issue = dict(id="advice", rule_id="G6", path="demo/SKILL.md", line=2,
+                     recommendation={"summary": "Clarify", "after": "New"})
+        report.write_text(json.dumps({"findings": [issue]}))
+        w = self.workspace("--advisories", str(report))
+
+        def save(state, action, **fields):
+            row = next(iter(state["comments"]), {})
+            return w.request("/change", {}, dict(action=action, id="advice",
+                             etag=row.get("etag"), version=state["version"], **fields))
+
+        for status in ("resolved", "exception"):
+            with self.subTest(status=status):
+                state = w.request("/reload", {}, {})
+                accepted = save(state, "decision", choice="accept", edited_text="Edited")
+                resolved = save(accepted, "comment", body="", status=status)
+                save(resolved, "decision", choice="clear")
+                saved = w.request("/reload", {}, {})
+                self.assertEqual(saved["exceptions"], resolved["exceptions"])
+                self.assertEqual(saved["findings"], resolved["findings"])
+                row, = saved["comments"]
+                self.assertEqual(row["status"], "resolved")
+                self.assertNotIn("decision", row)
+                reopened = save(saved, "comment", body="", status="open")
+                self.assertEqual(reopened["comments"][0]["status"], "open")
+                self.assertEqual(reopened["findings"][0]["id"], "advice")
+
     def test_resolved_exception_tracks_only_target_source_and_direct_callers(self):
         caller = self.path.parent / "caller.md"
         caller.write_text("Use [demo](SKILL.md).")
