@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skill review</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div id="brand"><svg width="30" height="30" viewBox="0 0 30 30" fill="none" aria-hidden="true"><rect width="30" height="30" rx="8" fill="#116959"/><path d="M7 9h5v14H7z" fill="#94e5c3"/><path d="M13 6h5v15h-5z" fill="white"/><path d="M19 10h5v10h-5z" fill="#d5f7cf"/></svg>Skill review</div>
+  <select id="profiles" aria-label="Comparison profile"></select>
+  <nav id="tabs"></nav>
+  <div class="push"></div>
+  <button id="refresh" class="border" title="Reread every comparison source, comments and the saved advisory scan" aria-label="Rebuild comparison and reload files"><span>Rebuild / reload</span></button>
+  <button id="help" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">?</button>
+</header>
+<div id="workspace">
+  <aside>
+    <div id="progress"></div>
+    <label id="search"><span></span><input type="search" id="query" placeholder="Find a file or text" aria-label="Search"><kbd>/</kbd></label>
+    <div id="filters"></div>
+    <div id="legend" hidden></div>
+    <div id="list"></div>
+    <footer><span id="total"></span><button id="export">Export comments</button></footer>
+  </aside>
+  <main>
+    <div id="toolbar"></div>
+    <div id="actions"></div>
+    <div id="page"></div>
+    <section id="panel" hidden></section>
+  </main>
+</div>
+<dialog id="modal"></dialog>
+<div id="notice" hidden role="status"></div>
+</body>
+</html>

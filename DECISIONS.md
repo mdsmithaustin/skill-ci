@@ -108,7 +108,7 @@ This is an additive report under the exit test, not a replacement scoring policy
 
 ## How skill-ci is distributed
 
-A repository names its skill-ci version once, in `.skill-ci.toml`. Every place that runs skill-ci runs that version, whether it starts in a terminal, lefthook, no-mistakes, or a CI service. skill-ci is a `skill-ci` command that uv installs from git, and skill-ci is not published to a package registry. The operator settled the design on 2026-10-06 in a design review. Two later review rounds changed the credentials rule and the hand-off, and their sections give those dates. Each decision below gives its reason.
+A repository names its skill-ci version once, in `.skill-ci.toml`. Checks and evaluations run that version, whether started in a terminal, lefthook, no-mistakes, or a CI service. skill-ci is a `skill-ci` command that uv installs from git, and skill-ci is not published to a package registry. The operator settled the design on 2026-10-06 in a design review. Two later review rounds changed the credentials rule and the hand-off, and their sections give those dates. Each decision below gives its reason.
 
 The earlier setup had a consumer include `skill-tasks.toml` from a sibling checkout of skill-ci and call a reusable workflow pinned by SHA. It had three faults. Local runs and CI could run different code, and nothing showed it. The `SKILL_CI` variable moved the tools, but not the hardcoded include of the task definitions. An `sbx --clone` sandbox or a Dev Container has no sibling checkout at all.
 
