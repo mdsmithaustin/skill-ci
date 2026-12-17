@@ -150,7 +150,7 @@ blockquote,.reply{margin:10px 0;background:var(--paper);border-radius:5px;paddin
 .annotated code{display:block}
 .cell.flagged,article .flagged{box-shadow:inset 3px 0 var(--edge);scroll-margin-top:54px}
 article .flagged{padding-left:10px;background:var(--edit)}
-article .inline-warning+*{margin-top:0}
+article .inline-warning+*{margin-top:0;scroll-margin-top:94px}
 .cell.flagged .ln{color:var(--amber);background:var(--hot)}
 .thread .warning-text{font-weight:500;margin:9px 0 12px}
 .excerpt{border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:10px 0}
@@ -240,3 +240,19 @@ dialog pre{padding:12px}
 .rule-editor textarea{min-height:36px;field-sizing:content}
 .rule-editor .flex{position:sticky;bottom:-22px;padding:12px 0;background:var(--bg);border-top:1px solid var(--line)}
 @media(max-width:700px){.rule-plan{display:block}.rule-plan dd{margin:3px 0 12px}}
+.cell .ln{flex:0 0 39px;line-height:20px}
+.cell code{line-height:20px}
+.cell .inline-warning{margin:5px 0 2px}
+.previews article:has(.review-block){padding-left:34px}
+.review-block{position:relative;scroll-margin-top:58px}
+.review-block.commented:not(.flagged){box-shadow:-3px 0 var(--green);padding-left:8px}
+.preview-add{position:absolute;left:-30px;top:0;width:23px;height:23px;padding:2px;border:1px solid var(--line);background:var(--bg);color:var(--green)}
+li>.preview-add,li>.review-block>.preview-add{left:-49px}
+@media(hover:hover){.preview-add{opacity:.34}.review-block:hover>.preview-add,.preview-add:focus-visible{opacity:1}}
+.preview-note{font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--paper);border:1px solid var(--line);border-radius:8px;margin:6px 0 14px;padding:6px 10px 10px;white-space:normal}
+.preview-note>div:not(.flex),.preview-note details{white-space:pre-wrap}
+.preview-note .flex{color:var(--green);flex-wrap:wrap;white-space:normal}
+.preview-note button{font-size:12px;padding:3px 5px}
+.preview-note .reply{margin:7px 0 0;padding:6px 9px}
+.file-notes{padding:8px 0}
+dialog [name=sourceLine]{display:block;width:100%;margin-top:6px}

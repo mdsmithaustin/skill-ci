@@ -80,6 +80,7 @@ def resolve(path, href, docs):
 
 
 def preview(text, annotate=False):
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     md = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
     md.renderer.rules["image"] = lambda tokens, idx, *_: html.escape(tokens[idx].content)
     prefix, offset = "", 0

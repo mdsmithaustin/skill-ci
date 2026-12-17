@@ -80,6 +80,7 @@ Use an existing comments file for the private mapping. A missing configured file
 - Read the dots beside each file in pane order, skipping the base. In a three-way comparison with a center base, the first dot compares the left pane to the center and the second compares the right pane to the center. Gold means changed, green means new, gray means identical and a dashed ring means missing. Hover for the source names. **All files** includes files absent from the target.
 - Search by path or text with `/`. Filter by file status, comments or review progress. Use `j` and `k` for files, and `n` and `p` for changed blocks.
 - Choose **Preview** or press `v` for rendered Markdown. Use the expand control beside a source to read one column at full width. Local Markdown links can open other files in the same comparison. Remote images are suppressed.
+- In the target preview, use **+** beside a block to add a comment. For a block with multiple lines, select the source line. Comments and replies appear beside their text. Choose **Edit** to revise them. **File and unplaced comments** holds file-wide notes and comments that no longer map to a rendered block.
 - **References** lists incoming paths, links, skill calls and possible mentions in the target Markdown. A mention alone cannot establish execution.
 - Click a target line number, or press `c` for a file comment. Keep reasoning in the reply. Enter space-separated commit hashes for actual implementation evidence. The viewer verifies ancestry against the loaded target revision. Open a hash to inspect its diff. A citation found in an old reply is labeled separately.
 - Press `r` to mark a comparison reviewed. A change in any column invalidates that mark. Moved text can carry a comment to its new line. Ambiguous or removed text stays in **Discussions** with the original excerpt.
@@ -116,7 +117,11 @@ The scan producer can include a `recommendation` with a `summary` and optional `
 
 Choose **Edit proposal** beside proposed text to start with the suggested wording. **Accept with edits** saves your version alongside the original proposal and keeps your comment separate. Reopening the editor starts with your last accepted wording. **Restore original** resets the editor, and **Cancel** leaves the saved decision alone.
 
-Keep the ID stable when lines move. A discussion whose ID disappears from the snapshot remains in **Past discussions**. Compare replies with committed changes before deriving a rule. Keep a valid alternative alongside a failing regression example. Behavior claims still require live evidence.
+For a reviewed Markdown warning, choose **Resolve as exception** in the discussion status menu. **Resolved** alone closes the discussion. An exception also removes the warning from the active count, amber markers and review summary. Find it in **Advisories → Resolved exceptions**. Expand **Watched files** to see its scope. Choose **Open** to bring it back manually.
+
+The private discussion stores content hashes for the target file and direct callers identified by Markdown links, file paths or skill tokens in the target comparison. Prose mentions are excluded. **Rebuild / reload** checks those files and the set of callers. A changed file or an added or removed caller brings the warning back for review and lists the affected paths. Unrelated commits and changes in comparison columns leave the exception intact. Editing a reply preserves the previous hashes. Choose **Renew exception** to accept a changed context. The scanner and CI are unchanged.
+
+Keep the ID stable when lines move. If an ID disappears from the snapshot, its discussion stays in **Past discussions** or **Resolved exceptions**. Compare replies with committed changes before deriving a rule. Keep a valid alternative alongside a failing regression example. Behavior claims still require live evidence.
 
 The server binds to 127.0.0.1 and serves the comparison to local clients. Keep it on a trusted machine. Do not publish the port or include private comments, snapshots or credentials in source control.
 

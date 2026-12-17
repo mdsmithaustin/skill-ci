@@ -35,10 +35,12 @@ const read = path => state.reviewed.includes(path);
 const current = () => state.files[file];
 const notes = path => state.comments.filter(c => c.path === path);
 const finding = id => state.findings.find(f => f.id === id);
+const exception = id => state.exceptions?.find(f => f.id === id);
+const resolved = c => c.exception && c.status==="resolved" && !finding(c.id);
 const thread = id => state.comments.find(c => c.id === id);
 const warnings = path => state.findings.filter(f => f.path === path);
 const reviewItems = path => [...warnings(path), ...notes(path).filter(c=>!finding(c.id))];
-const decisionMatches = (f,d) => d && JSON.stringify(d.recommendation)===JSON.stringify(f.recommendation);
+const decisionMatches = (f,d) => !f.changed_sources && d && JSON.stringify(d.recommendation)===JSON.stringify(f.recommendation);
 const verdict = d => d.edited_text?"Accepted with edits":d.choice==="accept"?"Accepted":"Declined";
 const badge = n => n ? `<span class="warning-badge" title="Advisories">${icon("flag")}${n}</span>` : "";
 const query = () => $("query").value.trim().toLowerCase();
@@ -80,6 +82,7 @@ async function load(name, refresh=false) {
       if (first) file = params.get("file");
       solo = -1;
       if (tab!=="files") filter=defaultFilter(tab);
+      if(first && tab==="flag" && params.get("filter")==="exceptions")filter="exceptions";
       if(tab==="candidates" && selectedCandidate)filter=queue().find(c=>c.id===selectedCandidate)?.stage||filter;
     }
     const candidates = Object.keys(state.files).filter(p=>state.files[p].columns[state.target]);
@@ -95,7 +98,7 @@ async function load(name, refresh=false) {
     } else if (first && current()?.kind==="missing") filter="all";
     focus = first && Number(params.get("line")) ? rowFor(+params.get("line")) : -1;
     if(refresh && solo>=0 && !current()?.columns[solo])solo=-1;
-    const linked=first?finding(params.get("advisory")):selected && (finding(selected.id)||thread(selected.id));
+    const linked=first?(finding(params.get("advisory"))||exception(params.get("advisory"))):selected && (finding(selected.id)||thread(selected.id));
     if(refresh && panelLine && !linked?.line)panelLine=null;
     if(linked?.line && tab==="files" && linked.path===file){
       focus=rowFor(linked.line);
@@ -119,6 +122,7 @@ async function load(name, refresh=false) {
 function rowFor(line) { return line && current() ? current().rows.findIndex(r=>r[state.target]===line) : -1; }
 function writeUrl() {
   const p=new URLSearchParams({profile:state.name,view:tab,file});
+  if(tab==="flag" && filter==="exceptions")p.set("filter",filter);
   if(tab==="candidates" && selectedCandidate)p.set("candidate",selectedCandidate);
   const advisory=tab==="files" && drawer==="notes" && panelLine && warnings(file).find(f=>f.line===panelLine);
   if(advisory)p.set("advisory",advisory.id);
@@ -164,7 +168,8 @@ function feed() {
     ...state.comments.filter(c=>c.rule_id && !finding(c.id))];
   return rows.filter(c=>{
     if (filter==="current" && !finding(c.id)) return false;
-    if (filter==="past" && finding(c.id)) return false;
+    if (filter==="exceptions" && !resolved(c)) return false;
+    if (filter==="past" && (finding(c.id)||resolved(c))) return false;
     if (filter==="undecided" && (!finding(c.id)||decisionMatches(c,c.decision))) return false;
     if (filter==="replied" && !c.reply || filter==="waiting" && c.reply || filter==="linked" && !c.commits?.length || filter==="stale" && !c.stale) return false;
     return [c.path,c.rule_id,c.body,c.message,c.reply,c.id,c.recommendation?.summary,c.recommendation?.after,
@@ -280,7 +285,7 @@ function drawList() {
     [["changed","All differences"],...(state.sources.length===3?[["targetChanged","Target vs base"],["both","Both sides changed"],
       ["onlyTarget","Only "+state.sources[state.target].name+" changed"],["onlyOther","Only "+state.sources[sides().find(i=>i!==state.target)].name+" changed"],
       ["targetSame","Target same as base"],["targetNew","Target new vs base"]]:[]),["added","Target only"],["missing","Missing in target"],["same","Identical"]]),["noted","With comments"]] :
-    [["all","All discussions"],...(tab==="flag"?[["current","Current warnings"],["undecided","Needs decision"],["past","Past discussions"]]:[]),["waiting","Awaiting reply"],["replied","With reply"],["linked","Linked commits"],["stale","Original line changed"]];
+    [["all","All discussions"],...(tab==="flag"?[["current","Current warnings"],["undecided","Needs decision"],["exceptions","Resolved exceptions ("+state.comments.filter(resolved).length+")"],["past","Past discussions"]]:[]),["waiting","Awaiting reply"],["replied","With reply"],["linked","Linked commits"],["stale","Original line changed"]];
   if (browsing && state.findings.length) filters.push(["flagged","With advisories"]);
   $("filters").innerHTML=`<select id="kind" aria-label="Filter">${options(filters,filter)}</select>`+(browsing?button("unread","Unreviewed","",unreviewed?"active":"border"):"");
   $("kind").onchange=e=>{filter=e.target.value;drawList();if (!browsing) drawPage();else if(visible.length && !visible.includes(file)) go(visible[0]);};
@@ -333,8 +338,8 @@ function change(by){
   focus=(by>0 ? starts.find(n=>n>focus)??starts[0] : starts.findLast(n=>n<focus)??starts.at(-1));
   preview=false;drawPage();
 }
-function draw(){
-  drawList();drawPage();drawPanel();
+function draw(position){
+  drawList();drawPage(position);drawPanel();
   $("list").querySelector(".sel")?.scrollIntoView({block:"nearest"});
 }
 function toolbar(){
@@ -401,7 +406,7 @@ function lines(f) {
         (marked.has(num)?"Show comments on line ":"Comment on line ")+num):`<span class="ln">${num}</span>`;
       const flags=i===state.target?flagged.filter(f=>f.line===num).map(warningButton).join(""):"";
       const code=`<code>${solo>=0?esc(text):highlight(text,original)}</code>`;
-      return `<div class="cell ${solo>=0?"":style} ${flags?"flagged":""}">${number}${flags?`<div class="annotated">${flags}${code}</div>`:code}</div>`;
+      return `<div class="cell ${solo>=0?"":style} ${flags?"flagged":""}">${number}${flags?`<div class="annotated">${code}${flags}</div>`:code}</div>`;
     }).join("")+"</div>";
   }
   return result||empty("Empty file");
@@ -410,7 +415,58 @@ function shortRef(s){
   if (s.ref==="WORKTREE") return "Working tree";
   return s.ref===s.revision ? s.revision.slice(0,8) : s.ref;
 }
-function drawPage(){
+function previewNote(c) {
+  const label=c.stale?"Original line changed":c.line?"Line "+c.line:"File comment";
+  const status=resolved(c)?"Resolved exception":finding(c.id)?.changed_sources?"Needs review":c.status==="resolved"?"Resolved":"";
+  const title=c.body||c.decision?.recommendation?.summary||c.rule_id;
+  return `<div class="preview-note" data-note="${esc(c.id)}">
+    <div class="flex">${icon("chat")}<small>${label}</small>${status?`<small>${status}</small>`:""}${push}
+      ${button("edit","Edit","pencil","",c.id,"Edit comment or reply")}</div>
+    ${title?`<div>${esc(title)}</div>`:""}
+    ${c.reply?`<div class="reply"><b>Reply</b> · ${esc(c.reply)}</div>`:""}
+    ${c.stale && c.sr7_text?`<details><summary>Original text</summary>${esc(c.sr7_text)}</details>`:""}
+  </div>`;
+}
+function annotatePreview(box){
+  const article=box.querySelector(`article[data-side="${state.target}"]`);
+  if(!article)return;
+  const blocks=[...article.querySelectorAll("[data-lines]")];
+  const byLine=new Map(), regions=new Map();
+  for(const block of blocks){
+    const [first,last]=block.dataset.lines.split(" ").map(Number);
+    const anchor=block.closest("table,pre")||block;
+    if(!regions.has(anchor))regions.set(anchor,{first,last,notes:[],warnings:[]});
+    for(let line=first;line<=last;line++)byLine.set(line,anchor);
+  }
+  const other=[];
+  for(const c of notes(file)){
+    const region=regions.get(byLine.get(c.line));
+    (region?.notes||other).push(c);
+  }
+  for(const f of warnings(file))regions.get(byLine.get(f.line))?.warnings.push(f);
+  for(const [anchor,region] of regions){
+    const {first,last,notes,warnings}=region;
+    if(!notes.length && !warnings.length && anchor.matches("ul,ol,blockquote"))continue;
+    const control=button("preview-add","","plus","preview-add",first+" "+last,"Comment on line "+first+(last>first?"–"+last:""));
+    const inline=anchor.matches("li,blockquote");
+    let host=anchor;
+    if(anchor.matches("hr,details,pre,table,ul,ol")){
+      host=document.createElement("div");
+      anchor.before(host);host.append(anchor);
+    }
+    host.classList.add("review-block");
+    if(warnings.length)host.classList.add("flagged");
+    if(notes.length)host.classList.add("commented");
+    const nested=inline && !anchor.firstChild?.textContent.trim() && anchor.firstElementChild?.hasAttribute("data-lines");
+    if(!nested)host.insertAdjacentHTML("afterbegin",control);
+    if(warnings.length)host.insertAdjacentHTML(inline?"afterbegin":"beforebegin",warnings.map(warningButton).join(""));
+    if(notes.length)host.insertAdjacentHTML(inline?"beforeend":"afterend",notes.map(previewNote).join(""));
+  }
+  if(other.length)article.insertAdjacentHTML("afterbegin",`<details class="file-notes">
+    <summary>File and unplaced comments (${other.length})</summary>${other.map(previewNote).join("")}</details>`);
+  return byLine;
+}
+function drawPage(position){
   writeUrl();
   const turn=++renderId;
   if (tab==="files" && !current()) {
@@ -435,18 +491,14 @@ function drawPage(){
       if(turn!==renderId)return;
       const box=page.querySelector(".previews");
       box.innerHTML=html.map((text,i)=>solo>=0&&solo!==i?"":`<article data-side="${i}">${text??empty("File absent")}</article>`).join("");
-      const blocks=[...box.querySelectorAll("[data-lines]")].reverse();
-      for(const f of warnings(file)){
-        if(!f.line)continue;
-        const block=blocks.find(el=>{
-          const [start,end]=el.dataset.lines.split(" ").map(Number);
-          return start<=f.line && f.line<=end;
-        });
-        if(!block)continue;
-        block.classList.add("flagged");
-        const anchor=block.closest("table,pre")||block;
-        if(anchor.matches("li,blockquote"))anchor.insertAdjacentHTML("afterbegin",warningButton(f));
-        else anchor.insertAdjacentHTML("beforebegin",warningButton(f));
+      const byLine=annotatePreview(box);
+      if(position){
+        const details=box.querySelector(".file-notes");
+        if(details && position.unplaced)details.open=true;
+        page.scrollTo(position.left,position.top);
+      }else{
+        const targetLine=panelLine||current().rows[focus]?.[state.target];
+        byLine?.get(targetLine)?.scrollIntoView({block:"start",inline:"nearest"});
       }
       for(const link of box.querySelectorAll("a")){
         const href=link.getAttribute("href");
@@ -495,7 +547,7 @@ function recommendation(f,c){
   if(!proposal && !decision)return "";
   const current=proposal && decisionMatches(f,decision);
   const previous=decision && !current;
-  const choice=proposal && !f.stale && !current;
+  const choice=proposal && !f.stale && !current && !resolved(c);
   const render=(p,edited,editable)=>`<strong>${esc(p.summary)}</strong>
     ${p.reason?`<p>${esc(p.reason)}</p>`:""}
     ${p.after!=null?`<div class="replacement">
@@ -507,7 +559,7 @@ function recommendation(f,c){
   return `<div class="proposal">
     ${previous?`<details><summary>${verdict(decision)} · Earlier recommendation</summary>${render(decision.recommendation,decision.edited_text,false)}</details>`:""}
     ${proposal?`<div class="flex"><b>Recommendation</b>${push}${current?`<span class="pill">${verdict(decision)}</span>`:""}</div>
-      ${render(proposal,current && decision.edited_text,!f.stale)}`:""}
+      ${render(proposal,current && decision.edited_text,!f.stale && !resolved(c))}`:""}
     <div class="flex">
     ${choice?button("accept","Accept","check","primary",c.id)+button("decline","Decline","close","border",c.id):""}
     ${decision?button("clear","Undo decision","","border",c.id):""}
@@ -515,7 +567,7 @@ function recommendation(f,c){
     ${choice||decision?"<small>Records your decision only. Files stay unchanged.</small>":""}</div></div>`;
 }
 function card(c) {
-  const f=finding(c.id);
+  const f=finding(c.id)||exception(c.id);
   c=thread(c.id)||c;
   const path=c.path;
   const commits = c.commits || [];
@@ -525,7 +577,9 @@ function card(c) {
   const jump = Object.hasOwn(state.files,path) ? button("jump",esc(caption),f?"diff":"","path",c.id,f?"View in comparison":"") : `<b>${esc(caption)}</b>`;
   return `<div class="thread" id="thread-${esc(c.id)}">
     <div class="flex">${c.rule_id?`<span class="pill">${esc(c.rule_id)}</span>`:""}${jump}
-    ${!f&&c.stale?'<small>Original line changed</small>':""}${c.status==="resolved"?'<small>Resolved</small>':""}</div>
+    ${!f&&c.stale?'<small>Original line changed</small>':""}${f?.changed_sources?'<span class="warning-badge">Needs review</span>':resolved(c)?'<span class="pill">Resolved exception</span>':c.status==="resolved"?'<small>Resolved</small>':""}</div>
+    ${f?.changed_sources?`<p>Source or caller changed · ${esc(f.changed_sources.join(", "))}</p>`:""}
+    ${resolved(c)?`<details><summary>Watched files</summary>${Object.keys(c.exception).map(p=>`<p>${esc(p)}</p>`).join("")}</details>`:""}
     ${f?`<p class="warning-text">${esc(f.message)}</p>${context(f)}`:""}
     ${!f && c.sr7_text && c.sr7_text.length>1?`<details><summary>Source text</summary><blockquote>${esc(c.sr7_text)}</blockquote></details>`:""}
     ${c.rule_id&&state.rules[c.rule_id]?`<details><summary>Review criterion</summary>${esc(state.rules[c.rule_id])}</details>`:""}
@@ -624,25 +678,44 @@ function revise(id){
     }catch(e){form.querySelector('[role=alert]').textContent=e.message;update();}
   };
 }
-function edit(id,line){
-  const old=thread(id), f=finding(id), source=old||f;
+function edit(id,line,end=line){
+  const old=thread(id), f=finding(id)||exception(id), source=old||f;
+  const statuses=[["open","Open"],["resolved","Resolved"]];
+  if(old?.exception)statuses.push(["keep-exception",resolved(old)?"Resolved exception":"Keep previous exception"]);
+  if(f && !f.outside && !f.stale && !f.review_id && !resolved(old||{}))
+    statuses.push(["exception",old?.exception?"Renew exception":"Resolve as exception"]);
+  const choices=[];
+  if(!old && line && end>line){
+    for(let n=line;n<=end;n++){
+      const value=current().columns[state.target][n-1];
+      if(value?.trim())choices.push([String(n),n+" · "+value.slice(0,72)]);
+    }
+  }
+  if(choices.length)line=Number(choices[0][0]);
   const text=source?.sr7_text ?? (line ? current().columns[state.target][line-1] : "");
-  dialog(source?.rule_id?"Review "+source.rule_id:old?"Edit discussion":line?"Comment on line "+line:"Comment on file",
+  dialog(source?.rule_id?"Review "+source.rule_id:old?"Edit discussion":choices.length?"Comment on block":line?"Comment on line "+line:"Comment on file",
     `<small>${esc(source?.path||file)}</small>${text?`<blockquote>${esc(text)}</blockquote>`:""}
     ${f?.recommendation?`<p><b>Recommendation</b> · ${esc(f.recommendation.summary)}</p>`:""}
-    <form><label>Comment<textarea name="body" ${old?.decision?"":"required"}>${esc(old?.body)}</textarea></label>
+    <form>${choices.length?`<label>Source line<select name="sourceLine">${options(choices,String(line))}</select></label>`:""}<label>Comment<textarea name="body" ${old?.decision?"":"required"}>${esc(old?.body)}</textarea></label>
     <label>Reply<textarea name="reply" placeholder="What did we decide, and why?">${esc(old?.reply)}</textarea></label>
     <label>Commits <small>Optional · space-separated hashes</small>
     <input name="commits" list="commits" autocomplete="off" value="${esc((old?.commits||[]).join(" "))}"></label>
     <datalist id="commits">${Object.entries(state.recent).map(([h,subject])=>`<option value="${esc(h.slice(0,10))}">${esc(subject)}</option>`).join("")}</datalist>
     <div role="alert"></div><div class="flex">${old?button("delete","Delete","","danger",id):""}${push}
-    <select name="status" aria-label="Status">${options([["open","Open"],["resolved","Resolved"]],old?.status)}</select>
+    <select name="status" aria-label="Status">${options(statuses,old?.exception?"keep-exception":old?.status)}</select>
     <button type="submit" class="primary">Save</button></div></form>`);
   const form=modal.querySelector("form");
+  if(choices.length)form.elements.sourceLine.onchange=()=>{
+    line=Number(form.elements.sourceLine.value);
+    modal.querySelector("blockquote").textContent=current().columns[state.target][line-1];
+  };
+  if(statuses.length>2)form.querySelector("[role=alert]").insertAdjacentHTML("beforebegin",
+    '<p class="muted">An exception stays out of active advisories while this file and its direct callers stay unchanged.</p>');
   form.elements[old?.body?"reply":"body"].focus();
   form.onsubmit=async e=>{
     e.preventDefault();
     const fields=Object.fromEntries(new FormData(form));
+    delete fields.sourceLine;
     fields.commits=fields.commits.split(/[,\s]+/).filter(Boolean);
     form.querySelector("[type=submit]").disabled=true;
     try{
@@ -658,8 +731,9 @@ async function save(data){
   busy=true;
   try{
     const top=page.scrollTop,side=panel.scrollTop;
+    const position={top,left:page.scrollLeft,unplaced:page.querySelector(".file-notes")?.open};
     Object.assign(state,await api("/change",{},{...data,version:state.version}));
-    draw();
+    draw(position);
     if(tab!=="candidates")page.scrollTop=top;
     panel.scrollTop=side;
   }finally{busy=false;}
@@ -676,7 +750,7 @@ async function action(act,value){
     case "file":go(value);break;
     case "ref":go(...JSON.parse(value));break;
     case "scroll":document.body.classList.remove("menu");$("thread-"+value)?.scrollIntoView({block:"start"});break;
-    case "jump":{const c=finding(value)||thread(value);go(c.path,c.line);break;}
+    case "jump":{const c=finding(value)||exception(value)||thread(value);go(c.path,c.line);break;}
     case "next":step(1);break;
     case "prev":step(-1);break;
     case "next-change":change(1);break;
@@ -687,6 +761,7 @@ async function action(act,value){
     case "refs":case "notes":case "warnings":case "close":
       drawer=drawer===act||act==="close"?"":act;toolbar();drawPanel(null);break;
     case "line-notes":drawer="notes";toolbar();drawPanel(Number(value));break;
+    case "preview-add":edit(null,...value.split(" ").map(Number));break;
     case "new":case "line":edit(null,Number(value)||null);break;
     case "edit":edit(value);break;
     case "revise":revise(value);break;
@@ -753,10 +828,10 @@ $("export").onclick=()=>{
   a.href=URL.createObjectURL(new Blob([JSON.stringify(clean,null,2)],{type:"application/json"}));
   a.download="review-comments.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 };
-$("help").onclick=()=>dialog("Review shortcuts",`<p>Click a target line number to start a discussion. A filled number opens its comments.</p>
+$("help").onclick=()=>dialog("Review shortcuts",`<p>Click a target line number to start a discussion. A filled number opens its comments. In Preview, use the plus beside a block to add a comment or Edit on a comment to change it.</p>
   <p>File dots follow pane order, skipping the base. Gold means changed, green means new, gray means identical and a dashed ring means missing. Hover over a dot for the source and base.</p>
   <p>Lint candidates counts proposals ready for review. Use Needs design to draft a rule from verified evidence. Approval saves an implementation proposal. Reject sets it aside. Use the status filter to revisit decisions.</p>
-  <p>Amber markers open advisories in the diff and preview. Accept or decline a recommendation to record your decision in its discussion. You can undo it or add a comment. Only the discussion changes.</p>
+  <p>Amber markers open advisories in the diff and preview. Accept or decline a recommendation to record your decision in its discussion. You can undo it or add a comment. To hide a reviewed warning, edit its discussion and choose Resolve as exception. Check Resolved exceptions to see the watched files.</p>
   <p><kbd>/</kbd> Search files and text &nbsp; <kbd>j</kbd> <kbd>k</kbd> Next or previous file</p>
   <p><kbd>n</kbd> <kbd>p</kbd> Next or previous block &nbsp; <kbd>v</kbd> Preview</p>
   <p><kbd>r</kbd> Toggle reviewed &nbsp; <kbd>c</kbd> Comment &nbsp; <kbd>Esc</kbd> Close</p>

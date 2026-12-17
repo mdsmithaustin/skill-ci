@@ -323,6 +323,63 @@ old = "../.."
         with self.assertRaises(ValueError):
             refreshed.change({**post, "etag": record["etag"]})
 
+    def test_resolved_exception_tracks_only_target_source_and_direct_callers(self):
+        caller = self.path.parent / "caller.md"
+        caller.write_text("Use [demo](SKILL.md).")
+        report = self.root / "scan.json"
+        issue = dict(id="advice", rule_id="G6", path="demo/SKILL.md", line=2, sr7_text="Target")
+        report.write_text(json.dumps({"findings": [issue]}))
+        w = self.workspace("--advisories", str(report))
+        def reload():
+            return w.request("/reload", {}, {})
+        def save(state, status):
+            row = next(iter(state["comments"]), {})
+            return w.request("/change", {}, dict(action="comment", id="advice", body="Intentional",
+                             status=status, etag=row.get("etag"), version=state["version"]))
+        resolved = save(reload(), "resolved")
+        self.assertEqual(len(resolved["findings"]), 1)
+        self.assertEqual(len(w.request("/snapshot", {"profile": "one"}, None)["findings"]), 1)
+        done = save(resolved, "exception")
+        self.assertEqual(w.request("/snapshot", {"profile": "one"}, None)["findings"], [])
+        self.assertEqual(done["findings"], [])
+        self.assertEqual(done["exceptions"][0]["id"], issue["id"])
+        self.assertEqual(set(done["comments"][0]["exception"]), {"demo/SKILL.md", "demo/caller.md"})
+        self.assertEqual(w.request("/candidate", {"id": "advice"}, None)["stage"], "exception")
+        unrelated = self.path.parent / "other.md"
+        unrelated.write_text("A general observation.")
+        self.git("add", "skills")
+        self.git("commit", "-qm", "Other files")
+        self.assertEqual(reload()["findings"], [])
+        self.assertEqual(w.request("/reload", {"profile": "one"}, {})["findings"], [])
+        for text in ("Supply the context for [demo](SKILL.md).", "No longer a caller."):
+            caller.write_text(text)
+            changed = reload()
+            self.assertEqual(changed["findings"][0]["changed_sources"], ["demo/caller.md"])
+            self.assertEqual(changed["exceptions"], [])
+            self.assertEqual(w.request("/candidate", {"id": "advice"}, None)["stage"], "manual")
+            self.assertTrue(save(changed, "keep-exception")["findings"])
+        caller.write_text("Use [demo](SKILL.md).")
+        unrelated.write_text("Use $demo.")
+        self.assertEqual(reload()["findings"][0]["changed_sources"], ["demo/other.md"])
+        unrelated.unlink()
+        self.path.write_text("New context\nTarget\n")
+        self.assertEqual(reload()["findings"][0]["changed_sources"], [issue["path"]])
+        self.assertFalse(save(reload(), "exception")["findings"])
+        self.path.write_text("No target here.")
+        with self.assertRaisesRegex(ValueError, "current Markdown"):
+            save(reload(), "exception")
+        self.assertTrue(save(reload(), "open")["findings"])
+        self.assertNotIn("exception", reload()["comments"][0])
+
+    def test_preview_exposes_target_line_ranges_without_findings(self):
+        self.path.write_bytes(b"---\r\nname: demo\r\n---\r\n# Hi\r\n\r\nFirst\r\nsecond\r\n\r\n- Item\r\n")
+        s = self.workspace().sessions["three"]
+        html = s.details({"path": "demo/SKILL.md"})["html"]
+        for expected in ("1 3", "4 4", "6 7", "9 9"):
+            self.assertIn(f'data-lines="{expected}"', html[2])
+        self.assertNotIn("data-lines=", html[1])
+        self.assertNotIn("data-lines=", html[0])
+
     def test_advisory_moves_with_source_and_preserves_the_original_discussion(self):
         report = self.root / "scan.json"
         issue = dict(id="lint", rule_id="G6", path="demo/SKILL.md", line=2, sr7_text="Target",

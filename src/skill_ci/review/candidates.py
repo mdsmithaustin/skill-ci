@@ -196,7 +196,11 @@ class Report:
         criteria = {key: self.session.rules.get(key) for key in rules}
         scope = lesson.get("scope")
         change = None
-        if decision.get("choice") == "decline" or scope in ("keep", "later", "mixed", "local", "held"):
+        if finding.get("changed_sources"):
+            stage, advice = "manual", "Review the changed source or caller before renewing this exception."
+        elif item.get("exception") and item.get("status") == "resolved":
+            stage, advice = "exception", "Resolved for the reviewed source and its callers."
+        elif decision.get("choice") == "decline" or scope in ("keep", "later", "mixed", "local", "held"):
             stage, advice = "exception", "Review the exception or later decision. Do not infer a general rule."
         elif not decision and not item.get("reply"):
             stage, advice = "open", "Record the outcome or reply before drawing a lesson."

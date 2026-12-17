@@ -43,7 +43,11 @@ class Workspace:
     def request(self, route, query, data):
         name = query.get("profile", self.initial)
         if (route == "/snapshot" and data is None) or (route == "/reload" and data is not None):
-            session = (self.sessions.get(name) if route == "/snapshot" else None) or self.load(name)
+            if route == "/snapshot" and name in self.sessions:
+                session = self.sessions[name]
+                session.refresh_warnings()
+            else:
+                session = self.load(name)
             return dict(profiles=list(self.profiles), candidates=candidates.Report(session).queue(), **session.snapshot())
         session = self.sessions.get(name)
         if not session:

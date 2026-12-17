@@ -57,10 +57,27 @@ class Session:
             log = sources.git(self.repo, "log", "-100", "--format=%H %s", self.head)
             self.recent = dict(line.partition(" ")[::2] for line in log.decode(errors="replace").splitlines())
 
+    def exception_sources(self, issue):
+        path = issue["path"]
+        callers = {source for source, _, kind, _ in self.refs.get(path, []) if kind in ("link", "skill", "path")}
+        return {name: digest(self.docs[name]) for name in sorted(callers | {path}) if name in self.docs}
+
     def refresh_warnings(self):
-        self.findings = [*self.scan_findings, *candidates.warnings(self)]
+        decisions = {c["id"]: c for c in self.discussions() if c.get("exception") and c.get("status") == "resolved"}
+        self.findings, self.exceptions = [], []
+        for issue in self.scan_findings:
+            item = decisions.get(issue["id"])
+            if item and (item["path"], item.get("rule_id")) == (issue["path"], issue["rule_id"]):
+                saved, current = item["exception"], self.exception_sources(issue)
+                changed = sorted(p for p in saved.keys() | current.keys() if saved.get(p) != current.get(p))
+                if not changed:
+                    self.exceptions.append(issue)
+                    continue
+                issue = dict(issue, changed_sources=changed)
+            self.findings.append(issue)
+        self.findings.extend(candidates.warnings(self))
         self.version = digest(repr(self.sources) + repr([f["fingerprint"] for f in self.files.values()])
-                              + repr((self.scan_head, self.findings)))
+                              + repr((self.scan_head, self.findings, self.exceptions)))
 
     def locate(self, issue):
         path = issue["path"]
@@ -108,7 +125,8 @@ class Session:
 
     def snapshot(self):
         return dict(name=self.name, sources=self.sources, target=self.target, base=self.base, version=self.version,
-                    files=self.files, refs=self.refs, findings=self.findings, rules=self.rules, scanHead=self.scan_head,
+                    files=self.files, refs=self.refs, findings=self.findings, exceptions=self.exceptions,
+                    rules=self.rules, scanHead=self.scan_head,
                     recent=self.recent, **self.state())
 
     def commit(self, value, linked=()):
@@ -139,8 +157,7 @@ class Session:
         path = data.get("path")
         if data.get("action") == "candidate":
             candidates.update(self, data)
-            self.refresh_warnings()
-            return dict(findings=self.findings, version=self.version, **self.state())
+            return self.review_state()
         if data.get("action") == "review":
             if path not in self.files:
                 raise ValueError("Unknown file")
@@ -154,7 +171,7 @@ class Session:
         entries = self.discussions()
         ident = data.get("id")
         existing = next((c for c in entries if c["id"] == ident), None)
-        finding = next((f for f in self.findings if f["id"] == ident), None)
+        finding = next((f for f in self.scan_findings if f["id"] == ident), None)
         if (existing and data.get("etag") != digest(repr(existing))) or (not existing and data.get("etag")):
             raise ValueError("Another reviewer changed this thread. Copy your draft and reload.")
         now = datetime.now(UTC).isoformat()
@@ -221,7 +238,17 @@ class Session:
             if not isinstance(hashes, list) or len(hashes) > 50:
                 raise ValueError("Expected a list of commit hashes")
             status = data.get("status", "open")
-            if status not in ("open", "resolved"):
+            if status == "keep-exception" and item.get("exception"):
+                status = "resolved"
+            elif status == "exception":
+                if (not finding or finding["stale"] or finding["path"] not in self.docs
+                        or (finding["path"], finding["rule_id"]) != (item["path"], item.get("rule_id"))):
+                    raise ValueError("Resolve an exception against a current Markdown advisory.")
+                item["exception"] = self.exception_sources(finding)
+                status = "resolved"
+            elif status in ("open", "resolved"):
+                item.pop("exception", None)
+            else:
                 raise ValueError("Unknown comment status")
             linked = item.get("commits", [])
             item.update(body=body.strip(), reply=reply.strip(), updated=now, status=status,
@@ -232,7 +259,11 @@ class Session:
         else:
             raise ValueError("Unknown action")
         write(self.comment_file, entries)
-        return self.state()
+        return self.review_state()
+
+    def review_state(self):
+        self.refresh_warnings()
+        return dict(findings=self.findings, exceptions=self.exceptions, version=self.version, **self.state())
 
     def details(self, query):
         if "commit" in query:
@@ -243,6 +274,5 @@ class Session:
         path = query.get("path")
         if path not in self.files:
             raise ValueError("Unknown file")
-        annotate = any(f["path"] == path and f["line"] for f in self.findings)
-        return {"html": [preview(d[path], annotate and i == self.target) if path in d else None
+        return {"html": [preview(d[path], i == self.target) if path in d else None
                          for i, d in enumerate(self.documents)]}
