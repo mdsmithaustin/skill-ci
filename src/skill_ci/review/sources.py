@@ -88,6 +88,8 @@ def profiles(path: Path, overrides: list[str], skills_dir: str = "skills", *, re
             sources.append(Source(key, repo, ref, folder_path, agents, definition.get("base", False), target))
         if sum(s.base for s in sources) > 1 or sum(s.target for s in sources) != 1 or any(s.target and s.base for s in sources):
             raise ValueError(f"{name}: choose one target and at most one distinct base")
+        if len(sources) == 3 and sources[1].target and not any(s.base for s in sources):
+            raise ValueError(f"{name}: set base = true on another source when the middle column is the target")
         result[name] = sources
     return default, result
 
@@ -127,7 +129,7 @@ def read_tree(repo: Path, revision: str, roots: dict[str, str]):
         stream = io.BytesIO(git(repo, "cat-file", "--batch", stdin=batch.fileno()))
     for name in wanted:
         length = int(stream.readline().split()[2])
-        yield name, stream.read(length).decode()
+        yield name, stream.read(length).decode().replace("\r\n", "\n").replace("\r", "\n")
         stream.read(1)
 
 
@@ -179,6 +181,6 @@ def load(source: Source, cache: Path, *, allow_empty=False, previous=None):
         if path in docs:
             raise ValueError(f"{source.name}: duplicate review path {path}")
         docs[path] = text
-    if not docs and not (allow_empty and local and (repo / source.path).is_dir()):
+    if not docs and not allow_empty:
         raise ValueError(f"{source.name}: no Markdown files found under {source.path} at {source.ref}")
     return repo, revision, docs

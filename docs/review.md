@@ -52,7 +52,7 @@ Use the profile picker or pass `--profile browse`, `--profile changes` or `--pro
 | `path` | Repository-relative directory, normally `skills`. Use `.` to review Markdown from the root. |
 | `agents` | Optional extra directory mounted under `agents/` for files alongside a skill tree. |
 | `target` | The source being reviewed. Defaults to the last column. Line comments, incoming references and commit links use this source. |
-| `base` | Optional comparison baseline. Defaults to the other column for a pair or the middle column for three sources. Choose it explicitly when there is a common ancestor. No automatic merge or ancestry assumption is made. |
+| `base` | Comparison baseline. Defaults to the other column for a pair or the middle column for three sources. If the middle column is the target, set `base = true` on one of the other two sources. Choose it explicitly when there is a common ancestor. No automatic merge or ancestry assumption is made. |
 
 The viewer reads regular UTF-8 Markdown files up to 2 MiB each. It skips symlinks and node_modules. Resolve a remote using a temporary shallow Git fetch, or use `--repo upstream=../my-local-mirror` to read the same ref from a local clone. Repeat `--repo` for each mirror. Local paths stay out of shared profiles. Only the history present in a source is available for commit inspection. Use a local clone for deeper history.
 

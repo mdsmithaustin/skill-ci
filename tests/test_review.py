@@ -225,6 +225,31 @@ old = "../.."
         comparison = self.local(self.root).sessions["changes"]
         self.assertEqual(comparison.files["demo/SKILL.md"]["kind"], "added")
 
+    def test_deleting_last_skill_directory_keeps_head_visible(self):
+        self.config.unlink()
+        self.git("rm", "-qr", "skills")
+        self.assertFalse((self.root / "skills").exists())
+        comparison = self.local(self.root).sessions["changes"]
+        self.assertEqual(comparison.files["demo/SKILL.md"]["kind"], "missing")
+        self.git("commit", "-qm", "Remove skills")
+        with self.assertRaisesRegex(ValueError, "no Markdown"):
+            self.local(self.root)
+
+    def test_git_and_worktree_use_the_same_line_endings(self):
+        self.config.unlink()
+        self.path.write_bytes(b"First\r\nSecond\rThird\r\n")
+        self.git("commit", "-qam", "Mixed line endings")
+        row = self.local(self.root).sessions["changes"].files["demo/SKILL.md"]
+        self.assertEqual(row["kind"], "same")
+        self.assertEqual(row["changes"], [])
+
+    def test_empty_comparison_side_still_requires_a_valid_repository_and_ref(self):
+        for repo, error in [(self.root / "absent", "no such repository"), (self.root, "cannot resolve")]:
+            with self.subTest(repo=repo):
+                source = Source("old", repo.as_uri(), "absent", "skills", None, False, False)
+                with self.assertRaisesRegex(ValueError, error):
+                    load(source, self.root, allow_empty=True)
+
     def test_profiles_and_revision_integrity(self):
         self.path.write_text("New\nFirst\nTarget\n")
         self.path.with_name("link.md").symlink_to(self.config)
@@ -317,8 +342,19 @@ old = "../.."
             self.assertNotEqual(repo, self.root)
             self.assertEqual(rev, self.git("rev-parse", "HEAD"))
             self.assertEqual(docs["demo/SKILL.md"], "First\nTarget\n")
+            empty = Source("remote", remote, "before", "absent", None, False, False)
+            self.assertEqual(load(empty, self.root, allow_empty=True)[2], {})
         self.config.write_text(self.config.read_text().replace('ref = "before"', f'repo = "{remote}"\nref = "before"'))
         self.assertEqual(self.workspace("--repo", f"old={self.root}").sessions["three"].documents[0], docs)
+
+    def test_middle_target_requires_an_explicit_base(self):
+        config = self.config.read_text().replace('["old","base","now"]', '["old","now","base"]')
+        self.config.write_text(config.replace("base = true", ""))
+        with self.assertRaisesRegex(ValueError, "base"):
+            self.workspace()
+        self.config.write_text(config)
+        row = self.workspace().sessions["three"].files["demo/SKILL.md"]
+        self.assertEqual(row["sides"], ["same", "same", "base"])
 
     def test_profile_validation(self):
         original = self.config.read_text()
