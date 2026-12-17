@@ -13,7 +13,7 @@ skill-ci is also a skill itself. In a repository that holds skills, tell your ag
 
 Run `skill-ci review --open` to compare HEAD with the current working tree or browse a plain skills directory. Choose a named comparison with `skill-ci review --profile upstream --open`. The [review guide](docs/review.md) shows how to compare up to three directories, branches, tags or commits in one window, follow references, and keep comments, replies and commit evidence on your machine. No model or hosted review service is involved.
 
-Use `skill-ci review --candidates` to inspect [lint recommendations from private review history](docs/review.md#lint-candidates). Choose a discussion with `skill-ci review --candidates ID`. For a verified replacement, `skill-ci review --adopt ID` enables a local advisory if the removed line returns in that file. Only repository-defined checks run in CI.
+Use `skill-ci review --candidates` to inspect [lint recommendations from private review history](docs/review.md#lint-candidates). Choose a discussion with `skill-ci review --candidates ID`. Use `skill-ci review --approve ID` to record a reusable proposal for implementation. Approval leaves active checks unchanged. Only repository-defined checks run in CI.
 
 ## Terms
 

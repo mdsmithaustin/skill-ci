@@ -42,11 +42,9 @@ class Workspace:
 
     def request(self, route, query, data):
         name = query.get("profile", self.initial)
-        if route == "/snapshot" and data is None:
-            session = self.sessions.get(name) or self.load(name)
-            return dict(profiles=list(self.profiles), **session.snapshot())
-        if route == "/reload" and data is not None:
-            return dict(profiles=list(self.profiles), **self.load(name).snapshot())
+        if (route == "/snapshot" and data is None) or (route == "/reload" and data is not None):
+            session = (self.sessions.get(name) if route == "/snapshot" else None) or self.load(name)
+            return dict(profiles=list(self.profiles), candidates=candidates.Report(session).queue(), **session.snapshot())
         session = self.sessions.get(name)
         if not session:
             raise ValueError("Load the profile first")
@@ -55,7 +53,10 @@ class Workspace:
         if route == "/details" and data is None:
             return session.details(query)
         if route == "/change" and data is not None:
-            return session.change(data)
+            result = session.change(data)
+            if data.get("action") != "review":
+                result["candidates"] = candidates.Report(session).queue()
+            return result
         raise ValueError("Unknown request")
 
 

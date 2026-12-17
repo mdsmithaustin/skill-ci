@@ -1,4 +1,4 @@
-"""Join private discussions to target-file evidence. Only explicit adoption enables a warning."""
+"""Join private discussions to target-file evidence. Approval records an implementation proposal."""
 from __future__ import annotations
 
 import json
@@ -30,18 +30,45 @@ def rule_file(session, ident):
     return session.adoptions / (digest(ident) + ".json")
 
 
+RULE_FIELDS = {
+    "title": "Title", "level": "Level", "method": "Method", "principle": "Proposed rule",
+    "applies": "Applies to", "exceptions": "Exceptions", "owner": "Implementation owner",
+    "coverage": "Existing coverage", "implementation": "Proposed implementation",
+    "fail": "Should flag", "pass": "Should allow",
+}
+
+
+def validate_rule(value):
+    if not isinstance(value, dict) or value.keys() != RULE_FIELDS.keys():
+        raise ValueError("Provide a complete rule proposal with scope, implementation and regression cases.")
+    result = {}
+    for key, label in RULE_FIELDS.items():
+        field = value[key]
+        if not isinstance(field, str) or not field.strip() or len(field) > 2000:
+            raise ValueError(f"{label} must contain 1 to 2000 characters.")
+        result[key] = field.strip()
+    return result
+
+
+def default_message(rule):
+    return f"Text removed in {rule['commit'][:10]} returned. Revisit discussion {rule['id']}."
+
+
 def warnings(session):
+    """Honor previously enabled line watches until withdrawn. Proposals never run here."""
     if not session.adoptions.is_dir():
         return
     for filename in sorted(session.adoptions.glob("*.json")):
         rule = json.loads(files.read_regular_text(filename))
+        if "basis" in rule or rule.get("status", "adopted") != "adopted":
+            continue
         path, ident = rule["path"], rule["id"]
         if path not in session.docs or rule["source"] != source_path(session, path):
             continue
         lines = session.files[path]["columns"][session.target]
         for occurrence, number in enumerate(i for i, line in enumerate(lines, 1) if line == rule["removed"]):
             yield dict(id=f"local-{digest(ident)[:20]}-{occurrence}", rule_id="Local", review_id=ident,
-                       message=f"Text removed in {rule['commit'][:10]} returned. Revisit discussion {ident}.",
+                       message=rule.get("message") or default_message(rule),
                        path=path, source=rule["source"], line=number, sr7_line=number,
                        sr7_text=rule["removed"], stale=False)
 
@@ -57,7 +84,17 @@ class Report:
         self.session = session
         self.threads = {c["id"]: c for c in session.discussions()}
         self.findings = {f["id"]: f for f in session.findings}
-        self.commits, self.patches, self.head_files = {}, {}, {}
+        self.commits, self.patches, self.head_files = session.git_cache
+
+    def queue(self):
+        rows = []
+        for ident, item in reversed(self.threads.items()):
+            if not item.get("commits") and not rule_file(self.session, ident).is_file():
+                continue
+            row = self.one(ident)
+            if row["stage"] in ("eligible", "design", "approved", "adopted", "rejected", "revisit"):
+                rows.append(row)
+        return rows
 
     def evidence(self, ref, kind, path):
         if ref not in self.commits:
@@ -81,9 +118,9 @@ class Report:
         if path not in self.head_files:
             try:
                 raw = git(self.session.repo, "show", "--no-textconv", self.session.head + ":" + path)
-                self.head_files[path] = set(raw.decode().splitlines())
+                self.head_files[path] = raw.decode().splitlines()
             except (ValueError, UnicodeDecodeError):
-                self.head_files[path] = set()
+                self.head_files[path] = []
         return self.head_files[path]
 
     def recent_edits(self, decision, source):
@@ -134,30 +171,31 @@ class Report:
                 if original not in removed + added:
                     continue
                 entry["result"] = "anchor changed"
-                # Older records sometimes anchor the new line. Only pair unambiguous replacements.
-                if len(removed) != 1 or len(added) != 1 or not removed[0].strip() or not added[0].strip():
+                # A reviewed multi-line hunk needs explicit attribution. Never auto-link one.
+                multiline = len(removed) != 1 or len(added) != 1
+                if multiline and (entry["kind"] != "linked" or lesson.get("commit") != entry["commit"]
+                                  or not lesson.get("rule")):
                     continue
-                if expected and expected != added[0]:
+                old, new = "\n".join(removed), "\n".join(added)
+                if not old.strip() or not new.strip() or (expected and expected != new):
                     continue
-                if before and before not in removed[0]:
+                if (before and before not in old) or (decision and original in added):
                     continue
-                if original == added[0] and decision:
-                    continue
-                head = self.committed_lines(source)
-                if added[0] not in head or removed[0] in head:
+                head = "\n" + "\n".join(self.committed_lines(source)) + "\n"
+                if f"\n{new}\n" not in head or f"\n{old}\n" in head:
                     entry["result"] = "later change"
                     continue
                 entry["result"] = "replacement verified"
                 if entry["kind"] == "linked":
                     replacements.append(dict(id=ident, path=path, source=source, commit=entry["commit"],
-                                             removed=removed[0], added=added[0]))
+                                             removed=old, added=new))
         evidence = [e for e in evidence if e["kind"] != "possible" or e["result"] == "replacement verified"]
         rules = dict.fromkeys(lesson.get("rules", []))
         if item.get("rule_id"):
             rules[item["rule_id"]] = None
         criteria = {key: self.session.rules.get(key) for key in rules}
         scope = lesson.get("scope")
-        rule = None
+        change = None
         if decision.get("choice") == "decline" or scope in ("keep", "later", "mixed", "local", "held"):
             stage, advice = "exception", "Review the exception or later decision. Do not infer a general rule."
         elif not decision and not item.get("reply"):
@@ -175,22 +213,81 @@ class Report:
         elif len(replacements) != 1 or any(e["kind"] == "linked" and not e["commit"] for e in evidence):
             stage, advice = "manual", "Reconcile the original, reply and committed diff. No unique surviving replacement."
         else:
-            rule = replacements[0]
-            stage, advice = "eligible", "Consider warning if the removed line returns in this file. Allow other valid wording."
-        saved = rule_file(self.session, ident)
-        if saved.is_file():
-            active = json.loads(files.read_regular_text(saved))
-            if active == rule:
-                stage, advice = "adopted", "The local advisory is active for this file."
+            change = replacements[0]
+            stage, advice = "design", "Use the verified change to draft a reusable rule and two regression cases."
+
+        rule = None
+        if change and lesson.get("rule") is not None:
+            if lesson.get("commit", change["commit"]) != change["commit"]:
+                stage, advice = "manual", "The rule proposal cites a different change. Recheck the discussion."
+                change = None
             else:
-                stage, advice = "revisit", "The earlier adoption differs from current evidence. Review or withdraw it."
-        return dict(id=ident, path=source, stage=stage, advice=advice, criteria=criteria, lesson=lesson,
+                rule = validate_rule(lesson["rule"])
+        # A refinement is relative to the reviewed discussion and source proposal.
+        basis = digest(json.dumps([item, change, lesson, criteria], sort_keys=True))
+        saved = rule_file(self.session, ident)
+        active = json.loads(files.read_regular_text(saved)) if saved.is_file() else {}
+        status = active.get("status", "adopted") if active else None
+        if active and "basis" not in active:
+            legacy = {k: v for k, v in active.items() if k not in ("status", "message")}
+            if legacy == change and status == "adopted":
+                stage, advice = "adopted", "A legacy line warning is active. Withdraw it to review a reusable rule."
+            else:
+                stage, advice = "revisit", "Review the earlier line-based decision before clearing it."
+        elif active and (not change or active["basis"] != basis):
+            stage, advice = "revisit", "Evidence or the original proposal changed. Review the saved decision."
+        elif change:
+            if active:
+                rule = validate_rule(active["rule"])
+            if rule:
+                stage, advice = "eligible", "Approval records a proposal for implementation. It enables no checks."
+                if status == "approved":
+                    stage, advice = "approved", "Approved for implementation. The checker still needs to be built and tested."
+                elif status == "rejected":
+                    stage, advice = "rejected", "This rule proposal was set aside."
+        etag = digest(repr((basis, active, stage)))
+        return dict(id=ident, path=source, stage=stage, advice=advice, criteria=criteria, lesson=lesson, etag=etag,
+                    basis=basis, change=change, saved_rule=active, saved_status=status,
                     comment=item["body"], reply=item.get("reply", ""), previous_reply=item.get("previous_reply"),
                     anchor=original, proposal=proposal, decision=decision, evidence=evidence, rule=rule)
 
 
+def update(session, data):
+    ident, action = data.get("id"), data.get("operation")
+    if not isinstance(ident, str):
+        raise ValueError("Choose a discussion.")
+    if session.source.ref == "WORKTREE" and session.head:
+        if git(session.repo, "rev-parse", "HEAD").decode().strip() != session.head:
+            raise ValueError("Target commit changed. Rebuild the comparison before deciding.")
+    row = Report(session).one(ident)
+    if data.get("etag") != row["etag"]:
+        raise ValueError("Candidate changed. Rebuild before saving.")
+    path = rule_file(session, ident)
+    stage = row["stage"]
+    if action == "withdraw" and row["saved_status"]:
+        path.unlink()
+        return
+    if action == "reopen" and stage == "rejected":
+        rule, status = row["rule"], "draft"
+    elif action == "refine" and stage in ("design", "eligible", "approved"):
+        rule = validate_rule(data.get("rule"))
+        status = "draft"
+    elif action in ("adopt", "reject") and stage == "eligible":
+        rule = row["rule"]
+        status = "approved" if action == "adopt" else "rejected"
+    else:
+        raise ValueError(row["advice"])
+    session.adoptions.mkdir(mode=0o700, parents=True, exist_ok=True)
+    record = dict(basis=row["basis"], change=row["change"], status=status, rule=rule)
+    files.atomic_write(path, json.dumps(record).encode())
+
+
 def describe(row):
     fields = [f"{row['id']} · {row['path']} · {row['stage']}", row["advice"]]
+    if row["rule"]:
+        fields.extend(f"{label} · {row['rule'][key]}" for key, label in RULE_FIELDS.items())
+    if row["stage"] == "revisit":
+        fields.append("Saved decision · " + json.dumps(row["saved_rule"], ensure_ascii=False))
     proposal, decision = row["proposal"], row["decision"]
     for label, value in [
         ("Historical scope", row["lesson"].get("scope")), ("Prior lesson", row["lesson"].get("note")),
@@ -208,11 +305,9 @@ def describe(row):
             if e["truncated"]:
                 fields.append("Diff excerpt only. Inspect the full commit before deciding.")
     if row["stage"] == "eligible":
-        fields.extend(["Warn only on return of this line", row["rule"]["removed"],
-                       f"skill-ci review --adopt {shlex.quote(row['id'])}"])
-    if row["stage"] in ("adopted", "revisit"):
+        fields.append(f"skill-ci review --approve {shlex.quote(row['id'])}")
+    if row["saved_status"]:
         fields.append(f"skill-ci review --withdraw {shlex.quote(row['id'])}")
-    fields.append("For a broader rule, check other callers and exceptions. Test a violation and a valid alternative.")
     return "\n".join(fields)
 
 
@@ -223,7 +318,7 @@ def rule_brief(key, rows):
         raise ValueError("No discussion or rule with that ID. Run skill-ci review --candidates.")
     groups = {"verified": [], "exceptions": [], "pending": []}
     for row in covered:
-        group = ("verified" if row["stage"] in ("eligible", "adopted") else
+        group = ("verified" if row["stage"] in ("design", "eligible", "approved", "adopted") else
                  "exceptions" if row["stage"] == "exception" else "pending")
         groups[group].append(row)
     question = covered[0]["criteria"][key] or "Review this criterion in its owning repository."
@@ -237,8 +332,12 @@ def rule_brief(key, rows):
                 lines.append("  Accepted wording · " + row["decision"]["edited_text"])
             if row["reply"] and not row["lesson"]:
                 lines.append("  Reply · " + row["reply"])
+            if row["change"]:
+                lines.append("  Verified change · " + row["change"]["commit"][:10])
             if row["rule"]:
-                lines.append("  Verified change · " + row["rule"]["commit"][:10])
+                rule = row["rule"]
+                lines.append(f"  {rule['level']} · {rule['principle']}")
+                lines.append(f"  {rule['owner']} · {rule['implementation']}")
     lines.append("\nInspect individual replies and diffs with skill-ci review --candidates ID.")
     return "\n".join(lines)
 
@@ -247,18 +346,19 @@ def command(session, args):
     if args.withdraw is not None:
         path = rule_file(session, args.withdraw)
         if not path.is_file():
-            raise ValueError("No local advisory for that discussion.")
+            raise ValueError("No saved decision for that discussion.")
         path.unlink()
-        print("Local advisory withdrawn. Discussion retained.")
+        print("Saved decision withdrawn. Discussion retained.")
         return 0
     report = Report(session)
     if args.adopt is not None:
         row = report.one(args.adopt)
-        if row["stage"] not in ("eligible", "adopted"):
+        if row["stage"] not in ("eligible", "approved"):
             raise ValueError(row["advice"])
-        session.adoptions.mkdir(mode=0o700, parents=True, exist_ok=True)
-        files.atomic_write(rule_file(session, row["id"]), json.dumps(row["rule"]).encode())
-        print(f"Adopted {row['id']} for {row['path']} in local review. Advisory only.")
+        if row["stage"] == "eligible":
+            session.change(dict(action="candidate", operation="adopt", version=session.version,
+                                id=row["id"], etag=row["etag"]))
+        print(f"Approved {row['id']} for implementation. No checks enabled.")
         return 0
     key = args.candidates
     if key in report.threads:
@@ -276,8 +376,9 @@ def command(session, args):
     else:
         print(f"{len(rows)} discussions · {session.name} · {session.head or 'local'}")
         print(" · ".join(f"{n} {key}" for key, n in Counter(row["stage"] for row in rows).items()))
-        for row in sorted(rows, key=lambda c: c["stage"] not in ("eligible", "revisit", "adopted")):
+        for row in sorted(rows, key=lambda c: c["stage"] not in ("eligible", "approved", "design", "revisit", "adopted")):
             keys = ",".join(row["criteria"]) or "—"
-            print(f"{row['stage']:10} {row['id']}  {keys}  {row['path']}")
+            label = row["rule"]["title"] if row["rule"] else row["path"]
+            print(f"{row['stage']:10} {row['id']}  {keys}  {label}")
         print("Inspect a recommendation with skill-ci review --candidates ID or group cases by rule ID.")
     return 0

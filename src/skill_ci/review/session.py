@@ -49,14 +49,18 @@ class Session:
         self.rules = report.get("rules", {})
         self.lessons = report.get("lessons", {})
         self.scan_head = report.get("head")
-        self.findings = [self.locate(issue) for issue in report.get("findings", [])]
-        self.findings.extend(candidates.warnings(self))
-        self.version = digest(repr(self.sources) + repr([f["fingerprint"] for f in self.files.values()])
-                              + repr((self.scan_head, self.findings)))
+        self.scan_findings = [self.locate(issue) for issue in report.get("findings", [])]
+        self.git_cache = {}, {}, {}
+        self.refresh_warnings()
         self.recent = {}
         if self.head:
             log = sources.git(self.repo, "log", "-100", "--format=%H %s", self.head)
             self.recent = dict(line.partition(" ")[::2] for line in log.decode(errors="replace").splitlines())
+
+    def refresh_warnings(self):
+        self.findings = [*self.scan_findings, *candidates.warnings(self)]
+        self.version = digest(repr(self.sources) + repr([f["fingerprint"] for f in self.files.values()])
+                              + repr((self.scan_head, self.findings)))
 
     def locate(self, issue):
         path = issue["path"]
@@ -133,6 +137,10 @@ class Session:
 
     def _change(self, data):
         path = data.get("path")
+        if data.get("action") == "candidate":
+            candidates.update(self, data)
+            self.refresh_warnings()
+            return dict(findings=self.findings, version=self.version, **self.state())
         if data.get("action") == "review":
             if path not in self.files:
                 raise ValueError("Unknown file")

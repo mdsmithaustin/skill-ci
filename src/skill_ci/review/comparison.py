@@ -129,5 +129,7 @@ def compare(documents, target, base):
         changes = [n for n, row in enumerate(rows) if len({columns[i][ln-1] if ln else None
                                                           for i, ln in enumerate(row)}) > 1]
         fingerprint = digest(repr(texts))
-        results[path] = dict(columns=columns, rows=rows, kind=kind, changes=changes, fingerprint=fingerprint)
+        sides = ["base" if i == base else "missing" if col is None else "new" if columns[base] is None
+                 else "same" if col == columns[base] else "changed" for i, col in enumerate(columns)]
+        results[path] = dict(columns=columns, rows=rows, kind=kind, sides=sides, changes=changes, fingerprint=fingerprint)
     return results

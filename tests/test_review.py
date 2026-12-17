@@ -15,7 +15,28 @@ from skill_ci.review.settings import remote_key
 from support import ENVIRONMENT, ISOLATED_GIT, skill_ci
 
 
+RULE = dict(title="Keep the handoff actionable", level="Generic", method="Review",
+            principle="Name the recipient and the required result.", applies="Explicit handoffs",
+            exceptions="Standalone steps", owner="Reviewer", coverage="Recipient checked",
+            implementation="Compare the output with the recipient's inputs.",
+            fail="Send an unspecified result.", **{"pass": "Send the reviewer the changed file list."})
+
+
 class Comparison(unittest.TestCase):
+    def test_each_file_dot_compares_one_source_to_the_configured_base(self):
+        from skill_ci.review.comparison import compare
+        left = {"one": "changed", "two": "", "three": "new", "four": "left"}
+        base = {"one": "old", "two": "", "five": "base"}
+        right = {"one": "old", "three": "other", "five": "change"}
+        rows = compare([left, base, right], 2, 1)
+        self.assertEqual(rows["one"]["sides"], ["changed", "base", "same"])
+        self.assertEqual(rows["two"]["sides"], ["same", "base", "missing"])
+        self.assertEqual(rows["three"]["sides"], ["new", "base", "new"])
+        self.assertEqual(rows["four"]["sides"], ["new", "base", "missing"])
+        self.assertEqual(rows["five"]["sides"], ["missing", "base", "changed"])
+        self.assertEqual(compare([base, left, right], 1, 0)["one"]["sides"], ["base", "changed", "same"])
+        self.assertEqual(compare([right, base], 0, 1)["one"]["sides"], ["same", "base"])
+
     def test_remote_key_ignores_transport_credentials_and_preserves_nonstandard_ports(self):
         for url in ("git@github.com:Org/Repo.git", "ssh://git@github.com:22/org/repo",
                     "https://user@github.com/Org/Repo.git/", "https://github.com/org/repo"):
@@ -386,7 +407,7 @@ old = "../.."
         self.assertEqual(kept["body"], "Reason")
         self.assertEqual(self.path.read_text(), "First\nTarget\n")
 
-    def test_candidate_lifecycle_uses_commits_and_only_enables_selected_local_warnings(self):
+    def test_candidate_approval_uses_commits_and_never_enables_line_warnings(self):
         report = self.root / "scan.json"
         issue = dict(id="edit-1", rule_id="A3", path="demo/SKILL.md", line=2, sr7_text="Target",
                      recommendation={"summary": "Change", "before": "Target", "after": "Proposed"})
@@ -422,13 +443,18 @@ old = "../.."
                       body=item["body"], reply=item["reply"], commits=[sha]))
         before = s.comment_file.read_bytes()
         self.assertIn("VERIFIED (1)", run("--candidates", "A3"))
+        self.assertIn("design", run("--candidates"))
+        run("--approve", "edit-1", status=2)
+        report.write_text(json.dumps(dict(lessons={"edit-1": dict(commit=sha, rule=RULE)})))
+        self.assertIn(RULE["implementation"], run("--candidates", "edit-1"))
         self.assertIn("eligible", run("--candidates"))
         run("--adopt", "edit-1")
         self.assertIn("0 advisories", run("--summary"))
         self.path.write_text("First\nAnother valid alternative\n")
         self.assertIn("0 advisories", run("--summary"))
         self.path.write_text("First\nTarget\n")
-        self.assertIn("warning: demo/SKILL.md:2", run("--summary"))
+        self.assertIn("0 advisories", run("--summary"))
+        self.assertIn("approved", run("--candidates", "edit-1"))
         self.assertIn("0 advisories", run("--state-dir", str(self.root / "isolated"), "--summary"))
         self.git("commit", "-qam", "Revert replacement")
         self.assertEqual(json.loads(run("--candidates", "edit-1", "--json"))["stage"], "revisit")
@@ -467,6 +493,99 @@ old = "../.."
         self.assertEqual(inspect("superseded")["stage"], "exception")
         self.assertIn("A3", inspect("superseded")["criteria"])
         self.assertNotIn("My edit", inspect("unrelated")["evidence"][0].get("diff", ""))
+
+    def test_existing_line_watch_stays_active_until_withdrawn(self):
+        from skill_ci.review.candidates import rule_file
+        self.path.write_text("First\nReplacement\n")
+        self.git("commit", "-qam", "Change")
+        comments = self.root / "history.json"
+        comments.write_text(json.dumps([dict(id="x", path="demo/SKILL.md", sr7_text="Target", body="Fix",
+                                             reply="Done", commits=[self.git("rev-parse", "HEAD")])]))
+        self.path.write_text("First\nTarget\n")
+        w = self.workspace("--comments", str(comments))
+        row, = w.request("/snapshot", {}, None)["candidates"]
+        saved = rule_file(w.sessions["three"], "x")
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.write_text(json.dumps(dict(row["change"], status="adopted", message="Old warning")))
+        state = w.request("/reload", {}, {})
+        self.assertEqual(state["findings"][0]["message"], "Old warning")
+        row, = state["candidates"]
+        self.assertEqual(row["stage"], "adopted")
+        cleared = w.request("/change", {}, dict(action="candidate", operation="withdraw", id="x",
+                                                etag=row["etag"], version=state["version"]))
+        self.assertEqual(cleared["findings"], [])
+
+    def test_curated_hunk_checks_commit_and_invalidates_approval_on_revision(self):
+        self.path.write_text("First\nNew line\nSecond line\n")
+        self.git("commit", "-qam", "Rewrite instruction")
+        sha = self.git("rev-parse", "HEAD")
+        comments = self.root / "history.json"
+        comments.write_text(json.dumps([dict(id="x", path="demo/SKILL.md", sr7_text="Target", body="Fix",
+                                             reply="Done", commits=[sha])]))
+        report = self.root / "advisories.json"
+        def scan(commit, rule):
+            report.write_text(json.dumps(dict(lessons={"x": dict(commit=commit, rule=rule)})))
+        scan("0" * 40, RULE)
+        w = self.workspace("--comments", str(comments), "--advisories", str(report))
+        self.assertEqual(w.request("/snapshot", {}, None)["candidates"], [])
+        scan(sha, RULE)
+        state = w.request("/reload", {}, {})
+        row, = state["candidates"]
+        self.assertEqual(row["change"]["added"], "New line\nSecond line")
+        w.request("/change", {}, dict(action="candidate", operation="adopt", id="x",
+                                      etag=row["etag"], version=state["version"]))
+        scan(sha, dict(RULE, exceptions="New exception"))
+        changed, = w.request("/reload", {}, {})["candidates"]
+        self.assertEqual(changed["stage"], "revisit")
+        self.assertEqual(changed["saved_rule"]["rule"], RULE)
+
+    def test_candidate_tab_refines_approves_rejects_and_withdraws_privately(self):
+        self.path.write_text("First\nReplacement\n")
+        self.git("commit", "-qam", "Apply the decision")
+        comments = self.root / "history.json"
+        old = dict(id="example", path="demo/SKILL.md", sr7_text="Target", body="Choose this", reply="Done")
+        recorded = json.dumps([old, dict(old, id="linked", commits=[self.git("rev-parse", "HEAD")])])
+        comments.write_text(recorded)
+        self.path.write_text("First\nTarget\n")
+        w = self.workspace("--comments", str(comments))
+        state = w.request("/snapshot", {}, None)
+        self.assertEqual([r["id"] for r in state["candidates"]], ["linked"])
+
+        def apply(snapshot, operation, rule=None):
+            row, = snapshot["candidates"]
+            return w.request("/change", {}, dict(action="candidate", operation=operation, rule=rule,
+                                                 id=row["id"], etag=row["etag"], version=snapshot["version"]))
+
+        self.assertEqual(state["candidates"][0]["stage"], "design")
+        with self.assertRaisesRegex(ValueError, "complete rule"):
+            apply(state, "refine", {"title": "Partial"})
+        with self.assertRaisesRegex(ValueError, "Proposed rule"):
+            apply(state, "refine", dict(RULE, principle=" "))
+        draft = apply(state, "refine", RULE)
+        self.assertEqual(draft["findings"], [])
+        with self.assertRaisesRegex(ValueError, "Candidate changed"):
+            apply(state, "adopt")
+        approved = apply(draft, "adopt")
+        self.assertEqual(approved["candidates"][0]["stage"], "approved")
+        self.assertEqual(approved["findings"], [])
+        changed = apply(approved, "refine", dict(RULE, title="Better"))
+        self.assertEqual(changed["candidates"][0]["saved_status"], "draft")
+        self.assertEqual(w.request("/reload", {}, {})["candidates"][0]["rule"]["title"], "Better")
+        withdrawn = apply(changed, "withdraw")
+        self.assertEqual(withdrawn["findings"], [])
+        withdrawn = apply(withdrawn, "refine", RULE)
+        rejected = apply(withdrawn, "reject")
+        self.assertEqual(rejected["candidates"][0]["stage"], "rejected")
+        self.assertEqual(w.request("/reload", {}, {})["candidates"][0]["stage"], "rejected")
+        with self.assertRaises(ValueError):
+            apply(rejected, "adopt")
+        restored = apply(rejected, "reopen")
+        self.assertEqual(restored["candidates"][0]["stage"], "eligible")
+        self.assertEqual(restored["candidates"][0]["rule"], RULE)
+        self.git("commit", "-qam", "Change the target")
+        with self.assertRaisesRegex(ValueError, "Target commit changed"):
+            apply(restored, "adopt")
+        self.assertEqual(comments.read_text(), recorded)
 
     def test_legacy_review_marks_and_comments(self):
         comments = self.root / "comments.json"

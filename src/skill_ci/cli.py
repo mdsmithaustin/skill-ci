@@ -123,8 +123,9 @@ def build_parser(identity: str) -> argparse.ArgumentParser:
     mode.add_argument("--summary", action="store_true", default=False, help="check the comparison and exit without serving")
     mode.add_argument("--candidates", nargs="?", const="", default=None, metavar="ID",
                       help="list local lint recommendations or inspect evidence by discussion or rule ID")
-    mode.add_argument("--adopt", default=None, metavar="ID", help="warn locally if a verified removed line returns in this file")
-    mode.add_argument("--withdraw", default=None, metavar="ID", help="remove a local review warning without deleting its discussion")
+    mode.add_argument("--approve", "--adopt", dest="adopt", default=None, metavar="ID",
+                      help="approve a reusable proposal for implementation without enabling a check")
+    mode.add_argument("--withdraw", default=None, metavar="ID", help="clear a saved decision or legacy warning and keep the discussion")
     viewer.add_argument("--json", action="store_true", default=False, help="print --candidates as private JSON")
     package_parser = subcommand("package", check_package, "inspect package trees and optionally compare installed copies")
     add_options(package_parser, CheckOptions, ("skills_dir",))

@@ -77,6 +77,7 @@ Use an existing comments file for the private mapping. A missing configured file
 
 ## Read a change
 
+- Read the dots beside each file in pane order, skipping the base. In a three-way comparison with a center base, the first dot compares the left pane to the center and the second compares the right pane to the center. Gold means changed, green means new, gray means identical and a dashed ring means missing. Hover for the source names. **All files** includes files absent from the target.
 - Search by path or text with `/`. Filter by file status, comments or review progress. Use `j` and `k` for files, and `n` and `p` for changed blocks.
 - Choose **Preview** or press `v` for rendered Markdown. Use the expand control beside a source to read one column at full width. Local Markdown links can open other files in the same comparison. Remote images are suppressed.
 - **References** lists incoming paths, links, skill calls and possible mentions in the target Markdown. A mention alone cannot establish execution.
@@ -121,6 +122,10 @@ The server binds to 127.0.0.1 and serves the comparison to local clients. Keep i
 
 ## Lint candidates
 
+The **Lint candidates** tab counts reusable proposals ready for review. **Advisories** counts current findings. A committed edit supplies evidence for a proposal. The reviewer decides which behavior should generalize, where the check belongs and how to distinguish a violation from a valid alternative.
+
+Use **Needs design** to draft a rule from a verified change. **Edit proposal** starts with all the current fields filled in. Saving a revision returns it to draft, including after approval. **Approve for implementation** records the plan privately. **Reject** sets it aside and **Reopen** restores the draft. If the source proposal, discussion or evidence changes, **Needs review** retains the saved decision for comparison.
+
 Run these commands in the target repository. Replace `ID` with a discussion ID from the list.
 
 | Command | Effect |
@@ -128,14 +133,22 @@ Run these commands in the target repository. Replace `ID` with a discussion ID f
 | `skill-ci review --candidates` | List the current repository's discussions, rule IDs and evidence status. |
 | `skill-ci review --candidates ID` | Inspect one decision and its file diffs. A rule ID groups cases for that criterion. |
 | `skill-ci review --candidates ID --json` | Supply the evidence to a local reviewer. Output can contain private review text and source. |
-| `skill-ci review --adopt ID` | Enable a local warning for an eligible discussion. |
-| `skill-ci review --summary` | Show active warnings from adopted cases. Warnings leave the exit status successful. |
-| `skill-ci review --withdraw ID` | Remove that warning and retain the discussion. |
+| `skill-ci review --approve ID` | Record approval for implementation. The old `--adopt` spelling is an alias. |
+| `skill-ci review --summary` | Show current findings including any legacy warnings. Warnings leave the exit status successful. |
+| `skill-ci review --withdraw ID` | Clear a saved decision and edits or a legacy warning. Retain the discussion. |
 
 **Lint candidate** on a discussion shows the original recommendation, accepted edits, comment, reply and evidence for that file. The analysis uses the target commit, even when the working tree contains an uncommitted fix. For an accepted edit without a link, it checks up to 30 later commits affecting the path since the recorded target revision. It also checks commit hashes in replies. **Review commit link** fills the Commits field for a matching change. Inspect the diff and save to confirm attribution. A status change or a hash in prose alone cannot enable a rule. Use **Rebuild / reload** after a commit or adoption.
 
-**Eligible** means one explicitly linked commit in the target history replaced one line with another, the reviewed anchor matched, and the replacement survives at the target revision. An edited proposal takes precedence over its original wording. A changed proposal, ambiguous edit, missing commit or later conflicting change needs review. Declined proposals and historical exceptions stay separate. A scan may include a `lessons` object keyed by discussion ID with a `note`, `rules` array, `citations` array and `scope`. Scopes `keep`, `later`, `mixed`, `local` and `held` reserve the case for human interpretation.
+**Eligible** requires a complete proposal and a verified change in the target history. Normally one explicitly linked commit replaces a single reviewed line and the change survives at the target revision. An edited suggestion takes precedence over its original wording. Curated proposals may also identify a multi-line replacement by full linked commit and matching review anchor. Ambiguous edits, missing commits and later conflicting changes need separate evidence review. Declined proposals and historical exceptions stay separate.
 
-Adoption writes a private record under the repository's review state in `adopted/`. Worktrees share it. Only the return of the removed line in the same Markdown file triggers the warning. Alternative wording is allowed. The warning remains active until withdrawn. No comments or private rules enter the repository, `skill-ci lint` or CI.
+A scan may include a `lessons` object keyed by discussion ID with a `note`, `rules` array, `citations` array and `scope`. Scopes `keep`, `later`, `mixed`, `local` and `held` reserve the case for human interpretation. To seed a proposal, add the full `commit` and a `rule` object to its lesson. Each field is plain text up to 2,000 characters.
 
-For a reusable check, compare supporting cases, exceptions and subsequent corrections with the committed changes. Identify the condition that mattered and add a failing example plus a valid alternative to the owning checker. Keep judgment calls in review and verify behavior with a live evaluation. Run `skill-ci lint` to exercise the configured lint checks and the repository's own test command for custom rules.
+| Fields | What to supply |
+| --- | --- |
+| `title`, `principle` | A short name and the reusable condition to flag. |
+| `level`, `applies`, `exceptions` | The owning layer, affected callers and legitimate alternatives. |
+| `method`, `owner` | Choose static lint, review or behavioral evaluation and name the responsible implementation files. |
+| `coverage`, `implementation` | Existing checks and the smallest testable change. |
+| `fail`, `pass` | One violation and one valid example using independent wording. |
+
+Saved decisions live under the repository's private review state in `adopted/`. Worktrees share this state. Existing line warnings continue until withdrawn. Approving a proposal never creates a line warning, edits a repository, executes snapshot instructions or changes CI. Inspect the approved plan with `skill-ci review --candidates ID --json`. Implement and test the check separately in the owning project. Keep judgment calls in review and verify behavior with a live evaluation.
