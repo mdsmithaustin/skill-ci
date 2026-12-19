@@ -16,7 +16,7 @@ Building our own would have reproduced about twenty thousand lines to add two th
 
 ## Why a fork, and when to leave it
 
-`pyproject.toml` pins a fork, as the distribution `skill-eval-harness-ext`, rather than the upstream release `skill-eval-harness`. The pin is one git commit, because the fork has no release tags of its own. When `c23ed79` was adopted, `git ls-remote --tags` listed only `sync-upstream-2026-10-05`, and its local `v0.x` tags were upstream's. The current pin is `9e9741a42e2beed96c9c22f1e9fb8ab25988aec2`, fork #50. The previous pin was `76e0f2179a9d5bd64d16eec88996b8c4bedff2bb`, fork #49. The earlier pin was `c23ed79`, fork #25. The commit before it, `15cc612`, renamed the distribution. At the `80e49af` pin, the fork carried the twenty patches listed below. Patches 1 to 8 were classified on 2026-09-27. Patches 9 to 20 arrived with that pin and name the fork pull request each came from. Fork #11 and #13 changed only tests and docs, so they are not patches. The `6634de1` pin also includes fork #20, classified below on 2026-10-04.
+`pyproject.toml` pins a fork, as the distribution `skill-eval-harness-ext`, rather than the upstream release `skill-eval-harness`. A full git commit identifies the exact code. When `c23ed79` was adopted, `git ls-remote --tags` listed only `sync-upstream-2026-10-05`, and its local `v0.x` tags were upstream's. The fork now publishes its own `ext-v` tags. The current pin is `f868973c57b8d9f8892c58e0924877b993b35707`, fork #67 (version 0.9.1). The previous pin was `9e9741a42e2beed96c9c22f1e9fb8ab25988aec2`, fork #50. Before that was `76e0f2179a9d5bd64d16eec88996b8c4bedff2bb`, fork #49. The earlier pin was `c23ed79`, fork #25. The commit before it, `15cc612`, renamed the distribution. At the `80e49af` pin, the fork carried the twenty patches listed below. Patches 1 to 8 were classified on 2026-09-27. Patches 9 to 20 arrived with that pin and name the fork pull request each came from. Fork #11 and #13 changed only tests and docs, so they are not patches. The `6634de1` pin also includes fork #20, classified below on 2026-10-04.
 
 1. The judge prompt no longer reveals which arm it is grading.
 2. Codex skill loads are read from the session rollout, because an explicit mention injects the skill with no tool event.
@@ -105,6 +105,12 @@ Both the previous fork pin and upstream `0cc7392473c3d8e2e7de7412239ba3922910160
 Fork [#50](https://github.com/mdsmithaustin/skill-eval-harness/pull/50) adds a diagnostic outcome rate that excludes process and efficiency assertion types. Existing objective, combined, process, and efficiency rates, critical vetoes, pairing, and exit gates retain their semantics. Consumers can read the new fields without changing old manifests or acceptance gates. The GitHub report adds an outcome column and labels the existing objective difference as including process.
 
 This is an additive report under the exit test, not a replacement scoring policy. Selecting the new rate as an acceptance criterion would be a separate decision. The metric is an assertion fraction, not whole-task acceptance. Old saved rows do not acquire an invented outcome score. The skill-ci default repetition change and explicit judge selection are wrapper policy owned here, not fork grading changes.
+
+### The 1.6.0 runner pin
+
+The pin advances `skill-eval-harness-ext` to 0.9.1. The fork's [changelog](https://github.com/mdsmithaustin/skill-eval-harness/blob/f868973c57b8d9f8892c58e0924877b993b35707/CHANGELOG.md) records additions to statistical planning, two-skill experiments, trace export, and offline Python comparison. Its [upgrade guide](https://github.com/mdsmithaustin/skill-eval-harness/blob/f868973c57b8d9f8892c58e0924877b993b35707/docs/upgrading.md) records the manifest and artifact changes across the intervening releases. Use fresh paired runs when comparing results after this upgrade.
+
+Fork #66 changes the live smoke defaults to GPT-6 Luna for Codex and Pi. skill-ci adopts `gpt-6-luna` as the Codex answer and fallback judge default under its own wrapper policy.
 
 ## How skill-ci is distributed
 
