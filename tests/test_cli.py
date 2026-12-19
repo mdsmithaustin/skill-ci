@@ -973,6 +973,31 @@ class PaidRunTests(unittest.TestCase):
         self.assertEqual(judge[judge.index("--codex-cmd") + 1], "custom codex")
         self.assertNotIn("--claude-bin", judge)
 
+    def test_codex_answer_and_fallback_judge_use_codex_model(self) -> None:
+        '''CI-1: "| Codex model | `gpt-5.6-sol` | `gpt-6-luna` |"'''
+        for flags, model in (((), "gpt-6-luna"), (("--codex-model", "selected-model"), "selected-model")):
+            with self.subTest(flags=flags):
+                result = self.paid("run", "skills/example", "--agent", "codex", "--judge-backend", "codex",
+                                   "--dry-run", "--out", "o", *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                stages = json.loads(result.stdout)["stages"]
+                answer = next(stage for stage in stages if stage[0] == "run-agent")
+                judge = next(stage for stage in stages if stage[0] == "judge")
+                self.assertEqual(answer[answer.index("--agent") + 1], "codex")
+                self.assertEqual(judge[judge.index("--judge-backend") + 1], "codex")
+                self.assertEqual(answer[answer.index("--model") + 1], model)
+                self.assertEqual(judge[judge.index("--judge-model") + 1], model)
+
+    def test_claude_answer_and_judge_keep_their_default_models(self) -> None:
+        """Preserve the Sonnet answer and Opus judge defaults from f16deb2."""
+        result = self.paid("run", "skills/example", "--agent", "claude", "--dry-run", "--out", "o")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stages = json.loads(result.stdout)["stages"]
+        answer = next(stage for stage in stages if stage[0] == "run-agent")
+        judge = next(stage for stage in stages if stage[0] == "judge")
+        self.assertEqual(answer[answer.index("--model") + 1], "sonnet")
+        self.assertEqual(judge[judge.index("--judge-model") + 1], "opus")
+
     def test_dry_run_prints_stages_without_dispatch_or_output_creation(self) -> None:
         result = self.paid("run", "skills/example", "--out", "o", "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)

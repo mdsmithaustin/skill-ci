@@ -37,7 +37,7 @@ class RunOptions:
     runs: int = 1
     agents: Sequence[Agent] = (Agent.CLAUDE, Agent.CODEX)
     model: str = "sonnet"
-    codex_model: str = "gpt-5.6-sol"
+    codex_model: str = "gpt-6-luna"
     codex_cmd: str | None = None
     timeout: int = 240
     judge_backend: Agent = Agent.CLAUDE

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from importlib.metadata import version
 from pathlib import Path
 
 from support import ENVIRONMENT, INSTALLED_COMMAND, REPOSITORY, FakeHarness, case, git, manifest, run_in_a_broken_cwd, skill_ci, write, write_skill
@@ -193,6 +194,23 @@ class HarnessPinTests(unittest.TestCase):
         self.assertRegex(
             harness, r"^skill-eval-harness-ext @ git\+https://github\.com/mdsmithaustin/skill-eval-harness\.git@[0-9a-f]{40}$"
         )
+
+    def test_installed_harness_version_matches_the_lock(self) -> None:
+        '''CI-2: "| skill-eval-harness-ext | 0.6.0 | 0.9.1 |"'''
+        lock = tomllib.loads((REPOSITORY / "uv.lock").read_text())
+        [harness] = [package for package in lock["package"] if package["name"] == "skill-eval-harness-ext"]
+        self.assertEqual(harness["version"], "0.9.1")
+        self.assertEqual(version("skill-eval-harness-ext"), "0.9.1")
+
+    def test_project_and_lock_pin_the_requested_harness_commit(self) -> None:
+        '''CI-3: "| Harness commit | `9e9741a` | `f868973` |"'''
+        commit = "f868973c57b8d9f8892c58e0924877b993b35707"
+        url = "https://github.com/mdsmithaustin/skill-eval-harness.git"
+        dependencies = tomllib.loads((REPOSITORY / "pyproject.toml").read_text())["project"]["dependencies"]
+        self.assertIn(f"skill-eval-harness-ext @ git+{url}@{commit}", dependencies)
+        lock = tomllib.loads((REPOSITORY / "uv.lock").read_text())
+        [harness] = [package for package in lock["package"] if package["name"] == "skill-eval-harness-ext"]
+        self.assertEqual(harness["source"]["git"], f"{url}?rev={commit}#{commit}")
 
 
 if __name__ == "__main__":
