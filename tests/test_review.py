@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import random
@@ -405,6 +406,96 @@ old = "../.."
                 snapshot = self.workspace(*options).request("/snapshot", {}, None)
                 self.assertIsNone(snapshot["scanHead"])
                 self.assertEqual(snapshot["hasScan"], supplied)
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_resolution_history_in_viewer(self):
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        from playwright.sync_api import sync_playwright, expect
+        from skill_ci.review import Handler
+
+        comments = self.root / "comments.json"
+        comments.write_text(json.dumps([dict(id="old", path="demo/SKILL.md", body="Explain the change",
+                                             sr7_line=2, sr7_text="Target", status="resolved")]))
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        server.workspace = self.workspace("--comments", str(comments))
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        browser = self.enterContext(sync_playwright()).chromium.launch()
+        self.addCleanup(browser.close)
+        page = browser.new_page(locale="en-US", timezone_id="UTC")
+        page.goto(f"http://127.0.0.1:{server.server_port}/?view=chat")
+        history = page.get_by_text("Resolution history", exact=True)
+        edit = page.get_by_role("button", name="Edit or reply")
+        expect(edit).to_be_visible()
+        expect(history).to_have_count(0)
+        for status in ("open", "resolved"):
+            edit.click()
+            page.locator("select[name=status]").select_option(status)
+            page.get_by_role("button", name="Save").click()
+            expect(page.locator("dialog")).not_to_be_visible()
+        page.reload()
+        history.click()
+        events = json.loads(comments.read_text())[0]["status_history"]
+        times = page.locator(".thread time")
+        expect(times).to_have_count(2)
+        for i, label in enumerate(("Reopened", "Resolved")):
+            expect(times.nth(i)).to_have_attribute("datetime", events[i]["at"])
+            expect(times.nth(i)).to_contain_text(events[i]["at"][:4])
+            expect(page.locator(".thread li").nth(i)).to_contain_text(label)
+        page.get_by_role("button", name="Files").first.click()
+        page.get_by_role("button", name="Preview").click()
+        history.click()
+        expect(page.locator(".preview-note time")).to_have_count(2)
+
+    def test_resolution_history_survives_edits_and_rejects_stale_writes(self):
+        comments = self.root / "comments.json"
+        comments.write_text(json.dumps([dict(id="old", path="demo/SKILL.md", body="Legacy", extra=42)]))
+        w = self.workspace("--comments", str(comments))
+        session = w.sessions[w.initial]
+        old, = session.snapshot()["comments"]
+
+        def edit(row, status):
+            return session.change(dict(action="comment", id="old", body="Edited", status=status,
+                                       etag=row["etag"], version=session.version, status_history=[]))["comments"][0]
+
+        opened = edit(old, "open")
+        self.assertNotIn("status_history", opened)
+        closed = edit(opened, "resolved")
+        edited = edit(closed, "resolved")
+        reopened = edit(edited, "open")
+        with self.assertRaises(ValueError):
+            edit(edited, "resolved")
+        saved, = json.loads(comments.read_text())
+        self.assertEqual(saved["extra"], 42)
+        self.assertEqual(saved["status_history"], [
+            {"status": "resolved", "at": closed["updated"]},
+            {"status": "open", "at": reopened["updated"]},
+        ])
+
+    def test_resolution_history_on_exception_and_undo_decision(self):
+        report = self.root / "scan.json"
+        issue = dict(id="advice", rule_id="G6", path="demo/SKILL.md", line=2,
+                     recommendation={"summary": "Clarify", "after": "New"})
+        report.write_text(json.dumps({"findings": [issue]}))
+        w = self.workspace("--advisories", str(report))
+        state = w.request("/snapshot", {}, None)
+        for action, fields in [
+            ("decision", dict(choice="accept")),
+            ("comment", dict(body="", status="exception")),
+            ("comment", dict(body="", status="keep-exception")),
+            ("comment", dict(body="", status="exception")),
+            ("comment", dict(body="", status="open")),
+            ("decision", dict(choice="clear")),
+        ]:
+            row = next(iter(state["comments"]), {})
+            state = w.request("/change", {}, dict(action=action, id="advice", etag=row.get("etag"),
+                                                 version=state["version"], **fields))
+        saved, = w.request("/reload", {}, {})["comments"]
+        self.assertEqual([event["status"] for event in saved["status_history"]], ["resolved", "open"])
+        self.assertNotIn("decision", saved)
 
     def test_undo_decision_preserves_resolution_without_a_comment(self):
         report = self.root / "scan.json"

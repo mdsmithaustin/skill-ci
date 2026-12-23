@@ -102,6 +102,7 @@ The warning leaves the check count and exit status unchanged. The launcher keeps
 - **References** lists incoming paths, links, skill calls and possible mentions in the target Markdown. A mention alone cannot establish execution.
 - Click a target line number, or press `c` for a file comment. Keep reasoning in the reply. Enter space-separated commit hashes for actual implementation evidence. The viewer verifies ancestry against the loaded target revision. Open a hash to inspect its diff. A citation found in an old reply is labeled separately.
 - Press `r` to mark a comparison reviewed. A change in any column invalidates that mark. Moved text can carry a comment to its new line. Ambiguous or removed text stays in **Discussions** with the original excerpt.
+- Expand **Resolution history** on a discussion or preview note to see when someone resolved or reopened it. The viewer shows changes in order, in your local time. It starts recording with the first status change you save in this version. Older discussions keep their current status without an estimated date.
 - Use **Export comments** for a local JSON copy. Discussion status alone has no effect on lint.
 
 ## Connect existing evidence
