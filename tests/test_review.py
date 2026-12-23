@@ -592,6 +592,45 @@ old = "../.."
         return page
 
     @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_open_comment_navigation_preserves_id_types(self):
+        from playwright.sync_api import expect
+
+        comments = self.root / "comments.json"
+        scan = self.root / "scan.json"
+        line = dict(path="demo/SKILL.md", sr7_line=2, sr7_text="Target")
+        comments.write_text(json.dumps([
+            dict(line, id=12, rule_id="G6", body="Numeric question"),
+            dict(line, id="12", body="Text answer", status="resolved"),
+            dict(line, id="120", body="Text question"),
+            dict(line, id=120, body="Numeric answer", status="resolved"),
+            dict(line, id="0", body="Zero answer", status="resolved"),
+            dict(line, id=0, body="Zero question"),
+        ]))
+        scan.write_text(json.dumps({"findings": [dict(line, id=12, rule_id="G6", line=2)]}))
+        page = self.navigation_page(comments, scan)
+        page.get_by_role("button", name="Discussions").click()
+        current = page.locator(".thread:focus")
+        page.keyboard.press("[")
+        expect(current).to_contain_text("Numeric question")
+        page.keyboard.press("[")
+        expect(current).to_contain_text("Text question")
+        results = page.locator("#list button")
+        results.nth(4).click()
+        expect(current).to_contain_text("Text answer")
+        results.nth(5).click()
+        expect(current).to_contain_text("Numeric question")
+        page.get_by_label("Search", exact=True).fill("question")
+        expect(page.locator(".thread:visible")).to_have_count(3)
+        results.nth(1).click()
+        expect(current).to_contain_text("Text question")
+        page.keyboard.press("]")
+        expect(current).to_contain_text("Numeric question")
+        page.get_by_role("navigation").get_by_role("button", name="Files").click()
+        for body in ("Numeric question", "Text question", "Zero question", "Numeric question"):
+            page.keyboard.press("]")
+            expect(current).to_contain_text(body)
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
     def test_open_comment_navigation_after_advisory_moves_files(self):
         from playwright.sync_api import expect
 

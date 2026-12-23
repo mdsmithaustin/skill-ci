@@ -60,6 +60,7 @@ const finding = id => issues.get(id);
 const exception = id => state.exceptions?.find(f => f.id === id);
 const resolved = c => c.exception && c.status==="resolved" && !finding(c.id);
 const thread = id => byId.get(id);
+const threadId = id => "thread-"+JSON.stringify(id);
 const warnings = path => issuesByPath.get(path)||[];
 const reviewItems = path => [...warnings(path), ...notes(path).filter(c=>!finding(c.id))];
 const decisionMatches = (f,d) => !f.changed_sources && d && JSON.stringify(d.recommendation)===JSON.stringify(f.recommendation);
@@ -341,7 +342,7 @@ function drawList() {
     $("total").textContent=visible.length+" files";
   } else {
     feedRows=feed();
-    for (const c of feedRows) html+=button("scroll",`<span class="ellipsis">${esc(c.rule_id?c.rule_id+" · ":"")}${esc(primaryPath(c.path))}</span>${push}${c.decision?icon(c.decision.choice==="accept"?"check":"close"):c.reply?icon("check"):c.body?icon("chat"):""}`,"","",c.id);
+    for (const c of feedRows) html+=button("scroll",`<span class="ellipsis">${esc(c.rule_id?c.rule_id+" · ":"")}${esc(primaryPath(c.path))}</span>${push}${c.decision?icon(c.decision.choice==="accept"?"check":"close"):c.reply?icon("check"):c.body?icon("chat"):""}`,"","",threadId(c.id));
     $("total").textContent=feedRows.length+" results";
   }
   $("list").innerHTML=html||empty("No matches");
@@ -351,7 +352,7 @@ function openTab(next) {
   tab=next; filter=tab==="files"&&current()?.kind!=="missing"?"target":defaultFilter(tab);
   $("query").value="";drawer="";unreviewed=false;draw();
 }
-function go(path,line,commentId) {
+function go(path,line,showComment=false) {
   if (!Object.hasOwn(state.files,path)) return notice("This file is outside the comparison.");
   const listed=tab==="files" && visible.includes(path);
   if (tab!=="files"){tab="files";filter="all";$("query").value="";}
@@ -359,9 +360,9 @@ function go(path,line,commentId) {
   if(line || !current().columns[solo])solo=-1;
   if (!fileMatches(path)){filter="all";unreviewed=false;$("query").value="";}
   focus=rowFor(line); if (line) preview=false;
-  if(!commentId)selectedComment=null;
-  drawer=commentId?"notes":"";
-  panelLine=commentId?line:null;
+  if(!showComment)selectedComment=null;
+  drawer=showComment?"notes":"";
+  panelLine=showComment?line:null;
   document.body.classList.remove("menu");
   if(!listed)return draw();
   const list=$("list");
@@ -386,7 +387,7 @@ const commentButtons=button("prev-comment","","up","border","","Previous open co
 function focusComment(id){
   selectedComment=id;
   document.body.classList.remove("menu");
-  const card=$("thread-"+id);
+  const card=$(id);
   card.focus({preventScroll:true});
   card.scrollIntoView({block:"start"});
 }
@@ -394,7 +395,7 @@ function stepComment(by){
   const files=tab==="files";
   const rows=files ? visible.flatMap(path=>notes(path).slice().sort((a,b)=>a.line-b.line)) : feedRows.slice();
   if(by<0)rows.reverse();
-  const index=rows.findIndex(c=>c.id===selectedComment);
+  const index=rows.findIndex(c=>threadId(c.id)===selectedComment);
   let start=index+1;
   if(files && index<0 && visible.includes(file)){
     start=Math.max(0,rows.findIndex(c=>by>0?c.path>=file:c.path<=file));
@@ -402,8 +403,8 @@ function stepComment(by){
   for(let i=0;i<rows.length;i++){
     const c=rows[(start+i)%rows.length];
     if(c.status==="resolved" && !finding(c.id)?.changed_sources)continue;
-    if(files)go(c.path,c.line,c.id);
-    focusComment(c.id);
+    if(files)go(c.path,c.line,true);
+    focusComment(threadId(c.id));
     return;
   }
   notice("No open comments match these filters.");
@@ -572,8 +573,8 @@ function drawPage(position){
   if(tab!=="files") {
     const list=page.firstElementChild;
     if(tab==="chat" && feedRows.length && list?.comments===state.comments){
-      const matches=new Set(feedRows.map(c=>c.id));
-      for(const el of list.children)el.hidden=!matches.has(el.id.slice("thread-".length));
+      const matches=new Set(feedRows.map(c=>threadId(c.id)));
+      for(const el of list.children)el.hidden=!matches.has(el.id);
     }else{
       page.innerHTML='<div class="feed">'+(feedRows.map(card).join("")||empty("No matching discussions"))+'</div>';
       if(tab==="chat" && feedRows.length===state.comments.length)page.firstElementChild.comments=state.comments;
@@ -684,7 +685,7 @@ function card(c) {
   const number = f?f.line:c.line;
   const caption = (f?path:primaryPath(path))+(number?" · "+number:"");
   const jump = Object.hasOwn(state.files,path) ? button("jump",esc(caption),f?"diff":"","path",c.id,f?"View in comparison":"") : `<b>${esc(caption)}</b>`;
-  return `<div class="thread" tabindex="-1" id="thread-${esc(c.id)}">
+  return `<div class="thread" tabindex="-1" id="${esc(threadId(c.id))}">
     <div class="flex">${c.rule_id?`<span class="pill">${esc(c.rule_id)}</span>`:""}${jump}
     ${!f&&c.stale?'<small>Original line changed</small>':""}${f?.changed_sources?'<span class="warning-badge">Needs review</span>':resolved(c)?'<span class="pill">Resolved exception</span>':c.status==="resolved"?'<small>Resolved</small>':""}</div>
     ${f?.changed_sources?`<p>Source or caller changed · ${esc(f.changed_sources.join(", "))}</p>`:""}
