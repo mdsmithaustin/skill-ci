@@ -714,6 +714,278 @@ old = "../.."
         forward.click()
         expect(page.get_by_role("status")).to_contain_text("No open comments")
 
+    def test_comment_status_preserves_discussion_and_rejects_stale_changes(self):
+        comments = self.root / "comments.json"
+        original = dict(id="legacy", path="demo/SKILL.md", body=" Question ", reply="Answer",
+                        commits=["1234567"], decision={"choice": "decline"}, sr7_line=2, sr7_text="Target")
+        comments.write_text(json.dumps([original]))
+        w = self.workspace("--comments", str(comments))
+        state = w.request("/snapshot", {}, None)
+        request = dict(action="status", id="legacy", status="resolved",
+                       version=state["version"], etag=state["comments"][0]["etag"])
+        for invalid in (dict(version="old"), dict(status="exception"), dict(etag=None)):
+            with self.assertRaises(ValueError):
+                w.request("/change", {}, request | invalid)
+        w.request("/change", {}, request)
+        with self.assertRaisesRegex(ValueError, "Another reviewer"):
+            w.request("/change", {}, request | dict(status="open"))
+        saved, = json.loads(comments.read_text())
+        updated = saved.pop("updated")
+        self.assertTrue(updated)
+        self.assertEqual(saved.pop("status_history"), [{"status": "resolved", "at": updated}])
+        self.assertEqual(saved, dict(original, status="resolved"))
+
+    def test_comment_status_reopens_exception_without_suppressing_warning(self):
+        report = self.root / "scan.json"
+        issue = dict(id="advice", rule_id="G6", path="demo/SKILL.md", line=2, sr7_text="Target")
+        report.write_text(json.dumps({"findings": [issue]}))
+        w = self.workspace("--advisories", str(report))
+        state = w.request("/snapshot", {}, None)
+        saved = w.request("/change", {}, dict(action="comment", id="advice", body="Keep it",
+                                              status="exception", version=state["version"]))
+        self.assertFalse(saved["findings"])
+        reopened = w.request("/change", {}, dict(action="status", id="advice", status="open",
+                             version=saved["version"], etag=saved["comments"][0]["etag"]))
+        self.assertNotIn("exception", reopened["comments"][0])
+        self.assertEqual(reopened["findings"][0]["id"], "advice")
+        self.assertEqual([e["status"] for e in reopened["comments"][0]["status_history"]], ["resolved", "open"])
+        resolved = w.request("/change", {}, dict(action="status", id="advice", status="resolved",
+                             version=reopened["version"], etag=reopened["comments"][0]["etag"]))
+        self.assertEqual(resolved["findings"], reopened["findings"])
+
+    def viewer_page(self, *options):
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        from playwright.sync_api import sync_playwright
+        from skill_ci.review import Handler
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        server.workspace = self.workspace(*options)
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        browser = self.enterContext(sync_playwright()).chromium.launch()
+        self.addCleanup(browser.close)
+        page = browser.new_page()
+        page.goto(f"http://127.0.0.1:{server.server_port}/")
+        return page
+
+    def test_typed_id_with_commits_survives_snapshot_and_save(self):
+        comments = self.root / "comments.json"
+        numeric = dict(path="demo/SKILL.md", id=0, body="Numeric", commits=[self.git("rev-parse", "HEAD")])
+        other = dict(path=numeric["path"], id="0", body="Text")
+        comments.write_text(json.dumps([numeric, other]))
+        workspace = self.workspace("--comments", str(comments))
+        snapshot = workspace.request("/snapshot", {}, None)
+        self.assertEqual(snapshot["candidates"], [])
+        action = dict(action="status", id=0, status="resolved", version=snapshot["version"])
+        with self.assertRaisesRegex(ValueError, "Another reviewer"):
+            workspace.request("/change", {}, dict(action, etag=snapshot["comments"][1]["etag"]))
+        result = workspace.request("/change", {}, dict(action, etag=snapshot["comments"][0]["etag"]))
+        self.assertEqual(result["candidates"], [])
+        saved, neighbor = json.loads(comments.read_text())
+        self.assertEqual(neighbor, other)
+        self.assertEqual(saved["commits"], numeric["commits"])
+        self.assertEqual(saved["status"], "resolved")
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_typed_id_actions(self):
+        from playwright.sync_api import expect
+
+        comments = self.root / "comments.json"
+        line = dict(path="demo/SKILL.md", sr7_line=2, sr7_text="Target")
+        other = dict(line, id="12", body="Text")
+        comments.write_text(json.dumps([dict(line, id=12, body="Numeric"), other]))
+        page = self.viewer_page("--comments", str(comments))
+        page.get_by_role("button", name="Discussions").click()
+        numeric = page.locator(".thread").filter(has_text="Numeric")
+        expect(numeric.get_by_role("button", name="Lint candidate")).to_have_count(0)
+        expect(page.get_by_role("button", name="Lint candidate", exact=True)).to_have_count(1)
+        numeric.get_by_role("button", name="Resolve", exact=True).click()
+        expect(page.get_by_role("status")).to_have_text("Discussion resolved")
+        saved, neighbor = json.loads(comments.read_text())
+        self.assertEqual(neighbor, other)
+        self.assertEqual(saved["status"], "resolved")
+        numeric.get_by_role("button", name="Reopen").click()
+        expect(page.get_by_role("status")).to_have_text("Discussion reopened")
+        numeric.get_by_role("button", name="Edit or reply").click()
+        expect(page.locator("textarea[name=body]")).to_have_value("Numeric")
+        page.locator("textarea[name=reply]").fill("Updated")
+        page.get_by_role("button", name="Save").click()
+        expect(numeric).to_contain_text("Updated")
+        saved, neighbor = json.loads(comments.read_text())
+        self.assertEqual(neighbor, other)
+        self.assertEqual((saved["id"], saved["reply"]), (12, "Updated"))
+        self.assertEqual([e["status"] for e in saved["status_history"]], ["resolved", "open"])
+        page.locator("aside").get_by_label("Comment status").select_option("open")
+        page.get_by_role("button", name="Next open comment").click()
+        expect(page.locator(".thread:focus")).to_contain_text("Text")
+        page.keyboard.press("]")
+        expect(numeric).to_be_focused()
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_typed_id_marker_and_reload(self):
+        from playwright.sync_api import expect
+
+        comments = self.root / "comments.json"
+        comments.write_text("[]")
+        report = self.root / "scan.json"
+        issue = dict(path="demo/SKILL.md", rule_id="G6")
+        report.write_text(json.dumps({"findings": [
+            dict(issue, id=0, line=2, sr7_text="Target", message="Numeric warning"),
+            dict(issue, id="0", rule_id="G7", line=1, sr7_text="First", message="Text warning"),
+        ]}))
+        page = self.viewer_page("--comments", str(comments), "--advisories", str(report))
+        panel = page.locator("#panel")
+        page.get_by_role("button", name="G6 · Review advisory").click()
+        expect(panel).to_contain_text("Numeric warning")
+        page.reload()
+        expect(panel).to_contain_text("Numeric warning")
+        panel.get_by_role("button", name="Comment", exact=True).click()
+        page.locator("textarea[name=body]").fill("Check zero")
+        page.get_by_role("button", name="Save").click()
+        expect(panel).to_contain_text("Check zero")
+        panel.get_by_role("button", name="Resolve", exact=True).click()
+        expect(panel.get_by_role("button", name="Reopen")).to_be_visible()
+        saved, = json.loads(comments.read_text())
+        self.assertEqual((saved["id"], saved["status"]), (0, "resolved"))
+        page.goto(page.url.split("?")[0] + "?file=demo/SKILL.md&advisory=0")
+        expect(panel).to_contain_text("Text warning")
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_comment_status_reload_shared_line(self):
+        from playwright.sync_api import expect
+        from skill_ci.children import stopping_signals
+
+        comments = self.root / "comments.json"
+        report = self.root / "scan.json"
+        line = dict(path="demo/SKILL.md", sr7_line=2, sr7_text="Target")
+        comments.write_text(json.dumps([
+            dict(line, id="legacy", body="Active"),
+            dict(line, id="follow", rule_id="G6", body="Follow", status="resolved"),
+        ]))
+        first = dict(line, id="first", rule_id="G5", message="First warning")
+        second = dict(line, id="follow", rule_id="G6", message="Second warning")
+        report.write_text(json.dumps({"findings": [first, second]}))
+        page = self.viewer_page("--comments", str(comments), "--advisories", str(report))
+        status = page.locator("aside").get_by_label("Comment status")
+        status.select_option("open")
+        panel = page.locator("#panel")
+        page.locator("button.ln.has").click()
+        expect(panel).to_contain_text("Active")
+        page.reload()
+        expect(panel.locator(".thread")).to_have_count(1)
+        expect(panel).to_contain_text("Active")
+        expect(panel.locator("option:checked")).to_have_text("Open (1)")
+        expect(panel.get_by_role("button", name="Resolve", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Close panel").click()
+        page.get_by_role("button", name="G6 · Review advisory").click()
+        expect(panel).to_contain_text("Follow")
+        page.reload()
+        expect(status).to_have_value("open")
+        expect(panel.get_by_role("button", name="Reopen")).to_be_visible()
+        expect(panel).not_to_contain_text("Active")
+        report.write_text(json.dumps({"findings": [first, dict(second, sr7_line=1, sr7_text="First")]}))
+        with stopping_signals():
+            page.get_by_role("button", name="Rebuild comparison and reload files").click()
+            expect(panel).to_contain_text("Line 1")
+        expect(panel).to_contain_text("Follow")
+        expect(panel).not_to_contain_text("First warning")
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_comment_status_filter_moved_advisory(self):
+        from playwright.sync_api import expect
+
+        self.path.write_text("# Demo\n\nFirst\n\nOther\n\nNow\n")
+        comments = self.root / "comments.json"
+        report = self.root / "scan.json"
+        old = dict(path="demo/SKILL.md", rule_id="G6", sr7_line=5, sr7_text="Other", status="resolved")
+        comments.write_text(json.dumps([dict(old, id=key, body=key) for key in ("Follow", "Stale", "Outside")]))
+        current = dict(path=old["path"], rule_id="G6", line=7, sr7_text="Now", message="Check this")
+        report.write_text(json.dumps({"findings": [
+            dict(current, id="Follow"), dict(current, id="Stale", sr7_text="Gone"),
+            dict(current, id="Outside", path="other/SKILL.md"),
+        ]}))
+        page = self.viewer_page("--comments", str(comments), "--advisories", str(report))
+        marker = page.locator("button.ln.has")
+        expect(marker).to_have_text(["7"])
+        page.locator("aside").get_by_label("Comment status").select_option("resolved")
+        expect(marker).to_have_text(["7"])
+        expect(page.locator("#actions")).to_contain_text("Comments 2")
+        marker.click()
+        expect(page.locator("#panel option:checked")).to_have_text("Resolved (1)")
+        expect(page.locator("#panel .thread")).to_contain_text("Follow")
+        page.get_by_role("button", name="Close panel").click()
+        page.get_by_role("button", name="Preview").click()
+        expect(page.locator(".preview-note")).to_have_count(2)
+        expect(page.locator(".file-notes")).to_contain_text("Stale")
+        note = page.locator(".preview-note").filter(has_text="Follow")
+        expect(note).to_contain_text("Line 7")
+        note.get_by_role("button", name="Reopen").click()
+        expect(note).to_have_count(0)
+        saved = json.loads(comments.read_text())[0]
+        self.assertEqual((saved["status"], saved["sr7_line"], saved["sr7_text"]), ("open", 5, "Other"))
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_comment_status_filter_in_viewer(self):
+        from playwright.sync_api import expect
+
+        comments = self.root / "comments.json"
+        line = dict(path="demo/SKILL.md", sr7_line=2, sr7_text="Target")
+        comments.write_text(json.dumps([
+            dict(line, id="legacy", body="Still open", reply="Acknowledged"),
+            dict(line, id="closed", body="Fixed", status="resolved"),
+            dict(path=line["path"], id="file", body="File note", status="resolved"),
+        ]))
+        page = self.viewer_page("--comments", str(comments))
+        status = page.locator("aside").get_by_label("Comment status")
+        marker = page.locator("button.ln.has")
+        expect(marker).to_have_count(1)
+        open_color = marker.evaluate("el => getComputedStyle(el).backgroundColor")
+        status.select_option("resolved")
+        self.assertNotEqual(marker.evaluate("el => getComputedStyle(el).backgroundColor"), open_color)
+        marker.click()
+        expect(page.locator("#panel .thread")).to_have_count(1)
+        expect(page.locator("#panel .thread")).to_contain_text("Fixed")
+        page.get_by_role("button", name="Close panel").click()
+        page.get_by_role("button", name="Preview").click()
+        expect(page.locator(".preview-note")).to_have_count(2)
+        expect(page.locator(".file-notes")).to_contain_text("File note")
+        status.select_option("open")
+        expect(page.locator(".preview-note")).to_have_count(1)
+        expect(page.locator(".preview-note")).to_contain_text("Still open")
+        page.get_by_role("button", name="Discussions").click()
+        page.reload()
+        expect(status).to_have_value("open")
+        expect(page.locator(".thread:visible")).to_have_count(1)
+        page.get_by_role("button", name="Edit or reply").click()
+        page.locator("select[name=status]").select_option("resolved")
+        page.get_by_role("button", name="Save").click()
+        expect(page.locator(".thread:visible")).to_have_count(0)
+        status.select_option("all")
+        expect(page.locator(".thread:visible")).to_have_count(3)
+
+        status.select_option("resolved")
+        page.locator(".thread:visible").filter(has_text="Still open").get_by_role("button", name="Reopen").click()
+        expect(page.locator(".thread:visible")).to_have_count(2)
+        expect(status.locator("option:checked")).to_have_text("Resolved (2)")
+        page.locator("nav").get_by_role("button", name="Files").click()
+        status.select_option("open")
+        page.get_by_role("button", name="Preview").click()
+        page.locator(".preview-note").get_by_role("button", name="Resolve", exact=True).click()
+        expect(status.locator("option:checked")).to_have_text("Open (0)")
+        expect(page.locator(".preview-note")).to_have_count(0)
+        expect(page.locator("dialog")).not_to_be_visible()
+        page.reload()
+        status.select_option("resolved")
+        expect(page.locator(".preview-note")).to_have_count(3)
+        note = page.locator(".preview-note").filter(has_text="Still open")
+        expect(note).to_contain_text("Acknowledged")
+        note.get_by_text("Resolution history").click()
+        expect(note.locator("li")).to_contain_text(["Resolved", "Reopened", "Resolved"])
+        expect(note.locator("time")).to_have_count(3)
+
     def test_preview_exposes_target_line_ranges_without_findings(self):
         self.path.write_bytes(b"---\r\nname: demo\r\n---\r\n# Hi\r\n\r\nFirst\r\nsecond\r\n\r\n- Item\r\n")
         s = self.workspace().sessions["three"]

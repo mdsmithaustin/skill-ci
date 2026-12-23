@@ -572,3 +572,10 @@ uv run --extra test python -m unittest discover -s tests -p 'test_*.py'
 ```
 
 The tests do not call a model.
+
+To include the optional browser tests, install Chromium once and run the review suite with Playwright.
+
+```sh
+uv run --with playwright==1.62.0 playwright install chromium --only-shell
+uv run --with playwright==1.62.0 python -m unittest discover -s tests -p 'test_review.py'
+```

@@ -255,6 +255,15 @@ class Session:
             if not existing:
                 raise ValueError("Discussion no longer exists")
             entries.remove(existing)
+        elif data.get("action") == "status":
+            if not existing:
+                raise ValueError("Discussion no longer exists")
+            status = data.get("status")
+            if status not in ("open", "resolved"):
+                raise ValueError("Unknown comment status")
+            if status == "open":
+                item.pop("exception", None)
+            item.update(status=status, updated=now)
         elif data.get("action") == "comment":
             body, reply = data.get("body"), data.get("reply", "")
             body_optional = item.get("decision") or item.get("body") == ""
