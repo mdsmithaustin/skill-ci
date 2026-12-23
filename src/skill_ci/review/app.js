@@ -388,7 +388,8 @@ function focusComment(id){
 }
 function stepComment(by){
   const files=tab==="files";
-  const rows=files ? visible.flatMap(path=>notes(path).slice().sort((a,b)=>a.line-b.line)) : feedRows.slice();
+  const line=c=>(finding(c.id)||c).line;
+  const rows=files ? visible.flatMap(path=>notes(path).slice().sort((a,b)=>line(a)-line(b))) : feedRows.slice();
   if(by<0)rows.reverse();
   const index=rows.findIndex(c=>c.id===selectedComment);
   let start=index+1;
@@ -397,9 +398,8 @@ function stepComment(by){
   }
   for(let i=0;i<rows.length;i++){
     const c=rows[(start+i)%rows.length];
-    const issue=finding(c.id);
-    if(c.status==="resolved" && !issue?.changed_sources)continue;
-    if(files)go(c.path,issue?issue.line:c.line,c.id);
+    if(c.status==="resolved" && !finding(c.id)?.changed_sources)continue;
+    if(files)go(c.path,line(c),c.id);
     focusComment(c.id);
     return;
   }
