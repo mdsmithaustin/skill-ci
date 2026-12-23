@@ -220,6 +220,7 @@ class Session:
                         open_pstack_text=None, cursor_text=None)
         else:
             raise ValueError("Unknown discussion")
+        previous_status = item.get("status", "open")
         if data.get("action") == "decision":
             choice = data.get("choice")
             proposal = finding.get("recommendation") if finding else None
@@ -231,7 +232,9 @@ class Session:
             if choice == "clear" and existing and item.get("decision"):
                 del item["decision"]
                 item["updated"] = now
-                if item.get("status") == "open" and not (item["body"] or item.get("reply") or item.get("commits")):
+                if item.get("status") == "open" and not (
+                    item["body"] or item.get("reply") or item.get("commits") or item.get("status_history")
+                ):
                     entries.remove(item)
             elif choice in ("accept", "decline") and proposal:
                 if finding["stale"] or (item["path"], item.get("rule_id")) != (finding["path"], finding["rule_id"]):
@@ -281,6 +284,8 @@ class Session:
                 entries.append(item)
         else:
             raise ValueError("Unknown action")
+        if item.get("status", "open") != previous_status:
+            item.setdefault("status_history", []).append(dict(status=item["status"], at=now))
         write(self.comment_file, entries)
         return self.review_state(entries)
 

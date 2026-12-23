@@ -461,6 +461,14 @@ function shortRef(s){
   if (s.ref==="WORKTREE") return "Working tree";
   return s.ref===s.revision ? s.revision.slice(0,8) : s.ref;
 }
+function resolutionHistory(c) {
+  if (!c.status_history?.length) return "";
+  const rows=c.status_history.map(({status,at})=>{
+    const date=new Date(at).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"medium"});
+    return `<li>${status==="resolved"?"Resolved":"Reopened"} · <time datetime="${esc(at)}">${esc(date)}</time></li>`;
+  });
+  return `<details><summary>Resolution history</summary><ol>${rows.join("")}</ol></details>`;
+}
 function previewNote(c) {
   const label=c.stale?"Original line changed":c.line?"Line "+c.line:"File comment";
   const status=resolved(c)?"Resolved exception":finding(c.id)?.changed_sources?"Needs review":c.status==="resolved"?"Resolved":"";
@@ -470,6 +478,7 @@ function previewNote(c) {
       ${button("edit","Edit","pencil","",c.id,"Edit comment or reply")}</div>
     ${title?`<div>${esc(title)}</div>`:""}
     ${c.reply?`<div class="reply"><b>Reply</b> · ${esc(c.reply)}</div>`:""}
+    ${resolutionHistory(c)}
     ${c.stale && c.sr7_text?`<details><summary>Original text</summary>${esc(c.sr7_text)}</details>`:""}
   </div>`;
 }
@@ -642,6 +651,7 @@ function card(c) {
     <div class="flex">${c.rule_id?`<span class="pill">${esc(c.rule_id)}</span>`:""}${jump}
     ${!f&&c.stale?'<small>Original line changed</small>':""}${f?.changed_sources?'<span class="warning-badge">Needs review</span>':resolved(c)?'<span class="pill">Resolved exception</span>':c.status==="resolved"?'<small>Resolved</small>':""}</div>
     ${f?.changed_sources?`<p>Source or caller changed · ${esc(f.changed_sources.join(", "))}</p>`:""}
+    ${resolutionHistory(c)}
     ${resolved(c)?`<details><summary>Watched files</summary>${Object.keys(c.exception).map(p=>`<p>${esc(p)}</p>`).join("")}</details>`:""}
     ${f?`<p class="warning-text">${esc(f.message)}</p>${context(f)}`:""}
     ${!f && c.sr7_text && c.sr7_text.length>1?`<details><summary>Source text</summary><blockquote>${esc(c.sr7_text)}</blockquote></details>`:""}
