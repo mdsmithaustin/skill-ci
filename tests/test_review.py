@@ -573,12 +573,63 @@ old = "../.."
         self.assertTrue(save(reload(), "open")["findings"])
         self.assertNotIn("exception", reload()["comments"][0])
 
-    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
-    def test_open_comment_navigation(self):
+    def navigation_page(self, comments, scan):
         from http.server import ThreadingHTTPServer
         from threading import Thread
-        from playwright.sync_api import sync_playwright, expect
+        from playwright.sync_api import sync_playwright
         from skill_ci.review import Handler
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        server.workspace = self.workspace("--comments", str(comments), "--advisories", str(scan))
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        browser = self.enterContext(sync_playwright()).chromium.launch()
+        self.addCleanup(browser.close)
+        page = browser.new_page()
+        page.goto(f"http://127.0.0.1:{server.server_port}/?file=demo/SKILL.md")
+        return page
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_open_comment_navigation_after_advisory_moves_files(self):
+        from playwright.sync_api import expect
+
+        self.path.with_name("other.md").write_text("Other")
+        comments = self.root / "comments.json"
+        scan = self.root / "scan.json"
+        comments.write_text(json.dumps([
+            dict(id="moved", rule_id="G7", path="demo/SKILL.md", body="Moved question",
+                 sr7_line=1, sr7_text="First", status="open"),
+            dict(id="outside", rule_id="G7", path="demo/SKILL.md", body="Outside question",
+                 sr7_line=1, sr7_text="First", status="open"),
+        ]))
+        scan.write_text(json.dumps({"findings": [
+            dict(id="moved", rule_id="G7", path="demo/other.md", line=1, sr7_text="Other"),
+            dict(id="outside", rule_id="G7", path="demo/gone.md", line=1, sr7_text="Gone"),
+        ]}))
+        page = self.navigation_page(comments, scan)
+        page.get_by_role("button", name="Next open comment").wait_for()
+        page.keyboard.press("]")
+        expect(page.locator(".thread:focus")).to_contain_text("Moved question")
+        expect(page.locator("#toolbar")).to_contain_text("demo/other.md")
+        page.get_by_role("button", name="Close panel").click()
+        search = page.get_by_label("Search", exact=True)
+        search.fill("SKILL.md")
+        page.get_by_role("button", name="Next open comment").click()
+        expect(page.get_by_role("status")).to_contain_text("No open comments")
+        search.fill("other.md")
+        page.get_by_role("button", name="Next open comment").click()
+        expect(page.locator(".thread:focus")).to_contain_text("Moved question")
+        page.get_by_role("button", name="Discussions").click()
+        search.fill("gone.md")
+        page.get_by_role("button", name="Next open comment").click()
+        expect(page.locator(".thread:focus")).to_contain_text("Outside question")
+        expect(page.locator(".thread:focus")).to_contain_text("demo/gone.md")
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_open_comment_navigation(self):
+        from playwright.sync_api import expect
 
         self.path.with_name("notes.md").write_text("Other file")
         comments = self.root / "comments.json"
@@ -595,16 +646,7 @@ old = "../.."
             dict(path="demo/notes.md", id="old", sr7_line=1, sr7_text="Removed", body="Old note"),
             dict(path="demo/gone.md", id="missing", body="Missing file"),
         ]))
-        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
-        server.workspace = self.workspace("--comments", str(comments), "--advisories", str(scan))
-        worker = Thread(target=server.serve_forever)
-        worker.start()
-        self.addCleanup(worker.join)
-        self.addCleanup(server.shutdown)
-        browser = self.enterContext(sync_playwright()).chromium.launch()
-        self.addCleanup(browser.close)
-        page = browser.new_page()
-        page.goto(f"http://127.0.0.1:{server.server_port}/?file=demo/SKILL.md")
+        page = self.navigation_page(comments, scan)
         current = page.locator(".thread:focus")
         forward = page.get_by_role("button", name="Next open comment")
         forward.click()

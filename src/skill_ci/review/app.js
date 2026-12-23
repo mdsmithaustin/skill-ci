@@ -32,7 +32,7 @@ let selectedCandidate=params.get("candidate");
 let visible = [], focus = -1, drawer = "", panelLine = null, renderId = 0, timer, busy = false, solo = -1;
 const page = $("page"), panel = $("panel"), modal = $("modal");
 const push = '<span class="push"></span>';
-let byId, byPath, issues, issuesByPath, reviewed, feedRows;
+let byId, byPath, displayedComments, issues, issuesByPath, reviewed, feedRows;
 const previews=new Map(), searchText=new Map();
 function groupByPath(rows){
   const grouped=new Map();
@@ -46,7 +46,11 @@ function indexReview(){
   reviewed=new Set(state.reviewed);
   byId=new Map(state.comments.map(c=>[c.id,c]));
   issues=new Map(state.findings.map(f=>[f.id,f]));
-  byPath=groupByPath(state.comments);
+  displayedComments=state.comments.map(c=>{
+    const f=finding(c.id)||exception(c.id);
+    return f?{...c,path:f.path,line:f.line,stale:f.stale}:c;
+  });
+  byPath=groupByPath(displayedComments);
   issuesByPath=groupByPath(state.findings);
 }
 const read = path => reviewed.has(path);
@@ -191,7 +195,7 @@ function fileMatches(p) {
 }
 function feed() {
   const term=query();
-  const rows=tab==="chat" ? [...state.comments].reverse() : [
+  const rows=tab==="chat" ? [...displayedComments].reverse() : [
     ...state.findings.map(f=>({...thread(f.id),...f,commits:thread(f.id)?.commits})),
     ...state.comments.filter(c=>c.rule_id && !finding(c.id))];
   return rows.filter(c=>{
@@ -388,8 +392,7 @@ function focusComment(id){
 }
 function stepComment(by){
   const files=tab==="files";
-  const line=c=>(finding(c.id)||c).line;
-  const rows=files ? visible.flatMap(path=>notes(path).slice().sort((a,b)=>line(a)-line(b))) : feedRows.slice();
+  const rows=files ? visible.flatMap(path=>notes(path).slice().sort((a,b)=>a.line-b.line)) : feedRows.slice();
   if(by<0)rows.reverse();
   const index=rows.findIndex(c=>c.id===selectedComment);
   let start=index+1;
@@ -399,7 +402,7 @@ function stepComment(by){
   for(let i=0;i<rows.length;i++){
     const c=rows[(start+i)%rows.length];
     if(c.status==="resolved" && !finding(c.id)?.changed_sources)continue;
-    if(files)go(c.path,line(c),c.id);
+    if(files)go(c.path,c.line,c.id);
     focusComment(c.id);
     return;
   }
@@ -675,7 +678,7 @@ function recommendation(f,c){
 function card(c) {
   const f=finding(c.id)||exception(c.id);
   c=thread(c.id)||c;
-  const path=c.path;
+  const path=f?f.path:c.path;
   const commits = c.commits || [];
   const evidence = commits.length ? commits : [...(c.reply||"").matchAll(/\b[0-9a-f]{7,40}\b/g)].map(m=>m[0]).filter(h=>Object.keys(state.recent).some(k=>k.startsWith(h)));
   const number = f?f.line:c.line;
