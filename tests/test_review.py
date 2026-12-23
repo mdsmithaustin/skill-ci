@@ -573,6 +573,147 @@ old = "../.."
         self.assertTrue(save(reload(), "open")["findings"])
         self.assertNotIn("exception", reload()["comments"][0])
 
+    def navigation_page(self, comments, scan):
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        from playwright.sync_api import sync_playwright
+        from skill_ci.review import Handler
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        server.workspace = self.workspace("--comments", str(comments), "--advisories", str(scan))
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        browser = self.enterContext(sync_playwright()).chromium.launch()
+        self.addCleanup(browser.close)
+        page = browser.new_page()
+        page.goto(f"http://127.0.0.1:{server.server_port}/?file=demo/SKILL.md")
+        return page
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_open_comment_navigation_preserves_id_types(self):
+        from playwright.sync_api import expect
+
+        comments = self.root / "comments.json"
+        scan = self.root / "scan.json"
+        line = dict(path="demo/SKILL.md", sr7_line=2, sr7_text="Target")
+        comments.write_text(json.dumps([
+            dict(line, id=12, rule_id="G6", body="Numeric question"),
+            dict(line, id="12", body="Text answer", status="resolved"),
+            dict(line, id="120", body="Text question"),
+            dict(line, id=120, body="Numeric answer", status="resolved"),
+            dict(line, id="0", body="Zero answer", status="resolved"),
+            dict(line, id=0, body="Zero question"),
+        ]))
+        scan.write_text(json.dumps({"findings": [dict(line, id=12, rule_id="G6", line=2)]}))
+        page = self.navigation_page(comments, scan)
+        page.get_by_role("button", name="Discussions").click()
+        current = page.locator(".thread:focus")
+        page.keyboard.press("[")
+        expect(current).to_contain_text("Numeric question")
+        page.keyboard.press("[")
+        expect(current).to_contain_text("Text question")
+        results = page.locator("#list button")
+        results.nth(4).click()
+        expect(current).to_contain_text("Text answer")
+        results.nth(5).click()
+        expect(current).to_contain_text("Numeric question")
+        page.get_by_label("Search", exact=True).fill("question")
+        expect(page.locator(".thread:visible")).to_have_count(3)
+        results.nth(1).click()
+        expect(current).to_contain_text("Text question")
+        page.keyboard.press("]")
+        expect(current).to_contain_text("Numeric question")
+        page.get_by_role("navigation").get_by_role("button", name="Files").click()
+        for body in ("Numeric question", "Text question", "Zero question", "Numeric question"):
+            page.keyboard.press("]")
+            expect(current).to_contain_text(body)
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_open_comment_navigation_after_advisory_moves_files(self):
+        from playwright.sync_api import expect
+
+        self.path.with_name("other.md").write_text("Other")
+        comments = self.root / "comments.json"
+        scan = self.root / "scan.json"
+        comments.write_text(json.dumps([
+            dict(id="moved", rule_id="G7", path="demo/SKILL.md", body="Moved question",
+                 sr7_line=1, sr7_text="First", status="open"),
+            dict(id="outside", rule_id="G7", path="demo/SKILL.md", body="Outside question",
+                 sr7_line=1, sr7_text="First", status="open"),
+        ]))
+        scan.write_text(json.dumps({"findings": [
+            dict(id="moved", rule_id="G7", path="demo/other.md", line=1, sr7_text="Other"),
+            dict(id="outside", rule_id="G7", path="demo/gone.md", line=1, sr7_text="Gone"),
+        ]}))
+        page = self.navigation_page(comments, scan)
+        page.get_by_role("button", name="Next open comment").wait_for()
+        page.keyboard.press("]")
+        expect(page.locator(".thread:focus")).to_contain_text("Moved question")
+        expect(page.locator("#toolbar")).to_contain_text("demo/other.md")
+        page.get_by_role("button", name="Close panel").click()
+        search = page.get_by_label("Search", exact=True)
+        search.fill("SKILL.md")
+        page.get_by_role("button", name="Next open comment").click()
+        expect(page.get_by_role("status")).to_contain_text("No open comments")
+        search.fill("other.md")
+        page.get_by_role("button", name="Next open comment").click()
+        expect(page.locator(".thread:focus")).to_contain_text("Moved question")
+        page.get_by_role("button", name="Discussions").click()
+        search.fill("gone.md")
+        page.get_by_role("button", name="Next open comment").click()
+        expect(page.locator(".thread:focus")).to_contain_text("Outside question")
+        expect(page.locator(".thread:focus")).to_contain_text("demo/gone.md")
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_open_comment_navigation(self):
+        from playwright.sync_api import expect
+
+        self.path.with_name("notes.md").write_text("Other file")
+        comments = self.root / "comments.json"
+        line = dict(path="demo/SKILL.md", sr7_line=2, sr7_text="Target")
+        scan = self.root / "scan.json"
+        scan.write_text(json.dumps({"findings": [dict(line, id="changed", rule_id="G6", line=2)]}))
+        comments.write_text(json.dumps([
+            dict(line, id="legacy", body="First question"),
+            dict(line, id="closed", body="Already fixed", status="resolved"),
+            dict(line, id="second", body="Second question", status="open"),
+            dict(line, id="changed", rule_id="G6", body="Exception", sr7_text="Old target",
+                 status="resolved", exception={line["path"]: "before"}),
+            dict(path="demo/notes.md", id="file", body="Whole file"),
+            dict(path="demo/notes.md", id="old", sr7_line=1, sr7_text="Removed", body="Old note"),
+            dict(path="demo/gone.md", id="missing", body="Missing file"),
+        ]))
+        page = self.navigation_page(comments, scan)
+        current = page.locator(".thread:focus")
+        forward = page.get_by_role("button", name="Next open comment")
+        forward.click()
+        expect(current).to_contain_text("First question")
+        page.keyboard.press("]")
+        expect(current).to_contain_text("Second question")
+        forward.click()
+        expect(current).to_contain_text("Needs review")
+        forward.click()
+        expect(current).to_contain_text("Whole file")
+        page.keyboard.press("]")
+        expect(current).to_contain_text("Original line changed")
+        page.keyboard.press("]")
+        expect(current).to_contain_text("First question")
+        page.keyboard.press("[")
+        expect(current).to_contain_text("Old note")
+        page.get_by_role("button", name="Discussions").click()
+        forward.click()
+        expect(current).to_contain_text("Missing file")
+        page.get_by_role("button", name="Previous open comment").click()
+        expect(current).to_contain_text("First question")
+        search = page.get_by_label("Search", exact=True)
+        search.press("]")
+        expect(search).to_have_value("]")
+        search.fill("Already fixed")
+        forward.click()
+        expect(page.get_by_role("status")).to_contain_text("No open comments")
+
     def test_preview_exposes_target_line_ranges_without_findings(self):
         self.path.write_bytes(b"---\r\nname: demo\r\n---\r\n# Hi\r\n\r\nFirst\r\nsecond\r\n\r\n- Item\r\n")
         s = self.workspace().sessions["three"]
