@@ -21,18 +21,19 @@ const paths = {
 };
 const icon = name => `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
 const button = (action, label, img="", cls="", value="", title="") =>
-  `<button type="button" data-act="${action}" class="${cls}" data-value="${esc(value)}" ${title ? `title="${esc(title)}" aria-label="${esc(title)}"` : ""}>${img ? icon(img) : ""}${label}</button>`;
+  `<button type="button" data-act="${action}" class="${cls}" data-value="${esc(JSON.stringify(value))}" ${title ? `title="${esc(title)}" aria-label="${esc(title)}"` : ""}>${img ? icon(img) : ""}${label}</button>`;
 const count = n => `<span class="count">${n}</span>`;
 const options = (pairs, key) => pairs.map(([k,v])=>`<option value="${esc(k)}" ${k===key?"selected":""}>${esc(v)}</option>`).join("");
 const empty = text => `<div class="empty">${esc(text)}</div>`;
 const params = new URLSearchParams(location.search);
 let state, file, tab = "files", filter = "", unreviewed = false, preview = false, compact = true;
+let commentFilter = ["open","resolved"].includes(params.get("comments")) ? params.get("comments") : "all";
 let selectedComment;
 let selectedCandidate=params.get("candidate");
-let visible = [], focus = -1, drawer = "", panelLine = null, renderId = 0, timer, busy = false, solo = -1;
+let visible = [], focus = -1, drawer = "", panelLine = null, panelId = null, renderId = 0, timer, busy = false, solo = -1;
 const page = $("page"), panel = $("panel"), modal = $("modal");
 const push = '<span class="push"></span>';
-let byId, byPath, displayedComments, issues, issuesByPath, reviewed, feedRows;
+let byId, byPath, matchingComments, issues, exceptions, issuesByPath, reviewed, feedRows;
 const previews=new Map(), searchText=new Map();
 function groupByPath(rows){
   const grouped=new Map();
@@ -44,25 +45,47 @@ function groupByPath(rows){
 }
 function indexReview(){
   reviewed=new Set(state.reviewed);
-  byId=new Map(state.comments.map(c=>[c.id,c]));
   issues=new Map(state.findings.map(f=>[f.id,f]));
-  displayedComments=state.comments.map(c=>{
+  exceptions=new Map(state.exceptions.map(f=>[f.id,f]));
+  byId=new Map(state.comments.map(c=>{
     const f=finding(c.id)||exception(c.id);
-    return f?{...c,path:f.path,line:f.line,stale:f.stale}:c;
-  });
-  byPath=groupByPath(displayedComments);
+    return [c.id,f?{...c,path:f.path,line:f.line,stale:f.stale}:c];
+  }));
+  matchingComments=[...byId.values()].filter(matchesStatus);
+  byPath=groupByPath(matchingComments);
   issuesByPath=groupByPath(state.findings);
 }
 const read = path => reviewed.has(path);
 const current = () => state.files[file];
 const notes = path => byPath.get(path)||[];
 const finding = id => issues.get(id);
-const exception = id => state.exceptions?.find(f => f.id === id);
-const resolved = c => c.exception && c.status==="resolved" && !finding(c.id);
+const exception = id => exceptions.get(id);
+const resolvedException = c => c.exception && c.status==="resolved" && !finding(c.id);
 const thread = id => byId.get(id);
 const threadId = id => "thread-"+JSON.stringify(id);
 const warnings = path => issuesByPath.get(path)||[];
-const reviewItems = path => [...warnings(path), ...notes(path).filter(c=>!finding(c.id))];
+const commentStatus = c => c.status==="resolved" && !finding(c.id)?.changed_sources ? "resolved" : "open";
+const matchesStatus = c => commentFilter==="all" || commentStatus(c)===commentFilter;
+const groupStatus = comments => comments.some(c=>commentStatus(c)==="open")?"open":"resolved";
+const showInNotes = f => commentFilter==="all" || (thread(f.id) && matchesStatus(thread(f.id)));
+const reviewItems = path => [...warnings(path).filter(showInNotes), ...notes(path).filter(c=>!finding(c.id))];
+function statusBadge(c){
+  if(finding(c.id)?.changed_sources)return '<span class="warning-badge">Needs review</span>';
+  if(!thread(c.id))return "";
+  const status=commentStatus(c);
+  const label=resolvedException(c)?"Resolved exception":status==="resolved"?"Resolved":"Open";
+  return `<span class="pill comment-status ${status}">${label}</span>`;
+}
+function statusButton(c){
+  if(!thread(c.id) || finding(c.id)?.changed_sources)return "";
+  return commentStatus(c)==="resolved" ? button("reopen-comment","Reopen","","border",c.id)
+    : button("resolve-comment","Resolve","check","border",c.id);
+}
+function statusFilter(comments=state.comments){
+  const total=comments.length, open=comments.filter(c=>commentStatus(c)==="open").length;
+  const choices=[["all","All ("+total+")"],["open","Open ("+open+")"],["resolved","Resolved ("+(total-open)+")"]];
+  return `<label class="comment-filter">Comments<select aria-label="Comment status">${options(choices,commentFilter)}</select></label>`;
+}
 const decisionMatches = (f,d) => !f.changed_sources && d && JSON.stringify(d.recommendation)===JSON.stringify(f.recommendation);
 const verdict = d => d.edited_text?"Accepted with edits":d.choice==="accept"?"Accepted":"Declined";
 const badge = n => n ? `<span class="warning-badge" title="Advisories">${icon("flag")}${n}</span>` : "";
@@ -92,7 +115,11 @@ async function load(name, refresh=false) {
     const first = !state;
     const rebuild=refresh||!first;
     const oldFiles=state?.files||{};
-    const selected=refresh && panelLine && reviewItems(file).find(item=>item.line===panelLine);
+    let selected=refresh ? panelId : null;
+    if(first){
+      const id=params.get("advisory")??params.get("discussion");
+      selected=id!==null && params.get("idType")==="number" ? Number(id) : id;
+    }
     const next = await api(rebuild?"/reload":"/snapshot",{profile:name},rebuild?{}:undefined);
     state = next;
     if(!refresh)previews.clear();
@@ -127,11 +154,20 @@ async function load(name, refresh=false) {
     } else if (first && current()?.kind==="missing") filter="all";
     focus = first && Number(params.get("line")) ? rowFor(+params.get("line")) : -1;
     if(refresh && solo>=0 && !current()?.columns[solo])solo=-1;
-    const linked=first?(finding(params.get("advisory"))||exception(params.get("advisory"))):selected && (finding(selected.id)||thread(selected.id));
-    if(refresh && panelLine && !linked?.line)panelLine=null;
+    const linked=selected!=null && (finding(selected)||exception(selected)||thread(selected));
+    if(refresh && panelLine && (!linked?.line || linked.path!==file))panelLine=null;
     if(linked?.line && tab==="files" && linked.path===file){
       focus=rowFor(linked.line);
       panelLine=linked.line;
+      panelId=linked.id;
+      if(first){
+        const mode=params.get("panel");
+        if(mode==="notes" || mode==="warnings")drawer=mode;
+        else drawer=finding(linked.id) && !showInNotes(linked)?"warnings":"notes";
+      }
+    }
+    if(first && selected==null && focus>=0 && tab==="files" && params.get("panel")==="notes"){
+      panelLine=Number(params.get("line"));
       drawer="notes";
     }
     if (first && params.get("mode")==="preview") preview=true;
@@ -151,11 +187,15 @@ async function load(name, refresh=false) {
 function rowFor(line) { return line && current() ? current().rows.findIndex(r=>r[state.target]===line) : -1; }
 function writeUrl() {
   const p=new URLSearchParams({profile:state.name,view:tab,file});
+  if(commentFilter!=="all")p.set("comments",commentFilter);
   if(tab==="flag" && filter==="exceptions")p.set("filter",filter);
   if(tab==="candidates" && selectedCandidate)p.set("candidate",selectedCandidate);
-  const advisory=tab==="files" && drawer==="notes" && panelLine && warnings(file).find(f=>f.line===panelLine);
-  if(advisory)p.set("advisory",advisory.id);
-  const line=advisory?.line||current()?.rows[focus]?.[state.target];
+  if(tab==="files" && panelLine && drawer){
+    p.set("panel",drawer);
+    if(panelId!=null)p.set(finding(panelId)?"advisory":"discussion",panelId);
+    if(typeof panelId==="number")p.set("idType","number");
+  }
+  const line=panelLine||current()?.rows[focus]?.[state.target];
   if (line) p.set("line",line);
   if(preview)p.set("mode","preview");
   const search="?"+p;
@@ -196,13 +236,13 @@ function fileMatches(p) {
 }
 function feed() {
   const term=query();
-  const rows=tab==="chat" ? [...displayedComments].reverse() : [
+  const rows=tab==="chat" ? [...matchingComments].reverse() : [
     ...state.findings.map(f=>({...thread(f.id),...f,commits:thread(f.id)?.commits})),
     ...state.comments.filter(c=>c.rule_id && !finding(c.id))];
   return rows.filter(c=>{
     if (filter==="current" && !finding(c.id)) return false;
-    if (filter==="exceptions" && !resolved(c)) return false;
-    if (filter==="past" && (finding(c.id)||resolved(c))) return false;
+    if (filter==="exceptions" && !resolvedException(c)) return false;
+    if (filter==="past" && (finding(c.id)||resolvedException(c))) return false;
     if (filter==="undecided" && (!finding(c.id)||decisionMatches(c,c.decision))) return false;
     if (filter==="replied" && !c.reply || filter==="waiting" && c.reply || filter==="linked" && !c.commits?.length || filter==="stale" && !c.stale) return false;
     return !term || [c.path,c.rule_id,c.body,c.message,c.reply,c.id,c.recommendation?.summary,c.recommendation?.after,
@@ -305,22 +345,23 @@ function refineCandidate(row){
 }
 function drawList() {
   const browsing=tab==="files", total=Object.keys(state.files).length, reviewed=state.reviewed.length;
-  $("tabs").innerHTML=[["files","Files",total],["chat","Discussions",state.comments.length],["flag","Advisories",state.findings.length],["candidates","Lint candidates",eligible().length]]
+  $("tabs").innerHTML=[["files","Files",total],["chat","Discussions",matchingComments.length],["flag","Advisories",state.findings.length],["candidates","Lint candidates",eligible().length]]
     .map(([key,label,n])=>button("tab",label+" "+count(n),key,tab===key?"on":"",key)).join("");
   $("legend").hidden=!browsing||state.sources.length<2;
   if(!$("legend").hidden)$("legend").innerHTML=fileLegend();
   if(tab==="candidates")return candidateList();
-  const n = browsing?reviewed:tab==="chat"?state.comments.filter(c=>c.reply).length:state.findings.filter(f=>decisionMatches(f,thread(f.id)?.decision)).length;
-  const max = browsing?total:tab==="chat"?state.comments.length:state.findings.length;
+  const n = browsing?reviewed:tab==="chat"?matchingComments.filter(c=>c.reply).length:state.findings.filter(f=>decisionMatches(f,thread(f.id)?.decision)).length;
+  const max = browsing?total:tab==="chat"?matchingComments.length:state.findings.length;
   $("progress").innerHTML=`<div class="flex">${browsing?"Review progress":tab==="chat"?"With replies":"Decisions"}${push}<small>${n} / ${max}</small></div><progress aria-label="Progress" value="${n}" max="${max||1}"></progress>`;
   $("query").placeholder=browsing?"Find a file or text":tab==="flag"?"Search advisories":"Search discussions";
   const filters = browsing ? [["target","Target files"],["all","All files"],...(state.sources.length===1?[]:
     [["changed","All differences"],...(state.sources.length===3?[["targetChanged","Target vs base"],["both","Both sides changed"],
       ["onlyTarget","Only "+state.sources[state.target].name+" changed"],["onlyOther","Only "+state.sources[sides().find(i=>i!==state.target)].name+" changed"],
       ["targetSame","Target same as base"],["targetNew","Target new vs base"]]:[]),["added","Target only"],["missing","Missing in target"],["same","Identical"]]),["noted","With comments"]] :
-    [["all","All discussions"],...(tab==="flag"?[["current","Current warnings"],["undecided","Needs decision"],["exceptions","Resolved exceptions ("+state.comments.filter(resolved).length+")"],["past","Past discussions"]]:[]),["waiting","Awaiting reply"],["replied","With reply"],["linked","Linked commits"],["stale","Original line changed"]];
+    [["all","All discussions"],...(tab==="flag"?[["current","Current warnings"],["undecided","Needs decision"],["exceptions","Resolved exceptions ("+state.comments.filter(resolvedException).length+")"],["past","Past discussions"]]:[]),["waiting","Awaiting reply"],["replied","With reply"],["linked","Linked commits"],["stale","Original line changed"]];
   if (browsing && state.findings.length) filters.push(["flagged","With advisories"]);
   $("filters").innerHTML=`<select id="kind" aria-label="Filter">${options(filters,filter)}</select>`+(browsing?button("unread","Unreviewed","",unreviewed?"active":"border"):"");
+  if(browsing || tab==="chat")$("filters").insertAdjacentHTML("beforeend",statusFilter());
   $("kind").onchange=e=>{filter=e.target.value;drawList();if (!browsing) drawPage();else if(visible.length && !visible.includes(file)) go(visible[0]);};
   let html="";
   if (browsing) {
@@ -336,13 +377,14 @@ function drawList() {
       if(nested && lastFolder!==pieces[0] && !listed.has(pieces[0]+"/SKILL.md"))
         html+=`<div class="group">${esc(pieces[0])}</div>`;
       lastFolder=pieces[0];
-      const num=notes(p).length;
-      html+=button("file",`${dots(f)}<span class="ellipsis">${esc(label)}</span>${push}${badge(warnings(p).length)}${num?count(num):""}${read(p)?icon("check"):""}`,"",(nested?"nested ":"")+(p===file?"sel":read(p)?"read":""),p,p);
+      const comments=notes(p);
+      const counter=comments.length?`<span class="count comment-status ${groupStatus(comments)}">${comments.length}</span>`:"";
+      html+=button("file",`${dots(f)}<span class="ellipsis">${esc(label)}</span>${push}${badge(warnings(p).length)}${counter}${read(p)?icon("check"):""}`,"",(nested?"nested ":"")+(p===file?"sel":read(p)?"read":""),p,p);
     }
     $("total").textContent=visible.length+" files";
   } else {
     feedRows=feed();
-    for (const c of feedRows) html+=button("scroll",`<span class="ellipsis">${esc(c.rule_id?c.rule_id+" · ":"")}${esc(primaryPath(c.path))}</span>${push}${c.decision?icon(c.decision.choice==="accept"?"check":"close"):c.reply?icon("check"):c.body?icon("chat"):""}`,"","",threadId(c.id));
+    for (const c of feedRows) html+=button("scroll",`${tab==="chat"?statusBadge(c):""}<span class="ellipsis">${esc(c.rule_id?c.rule_id+" · ":"")}${esc(primaryPath(c.path))}</span>${push}${c.decision?icon(c.decision.choice==="accept"?"check":"close"):c.reply?icon("check"):c.body?icon("chat"):""}`,"","",threadId(c.id));
     $("total").textContent=feedRows.length+" results";
   }
   $("list").innerHTML=html||empty("No matches");
@@ -369,9 +411,9 @@ function go(path,line,showComment=false) {
   const old=list.querySelector(".sel");
   if(old){
     old.classList.remove("sel");
-    old.classList.toggle("read",read(old.dataset.value));
+    old.classList.toggle("read",read(JSON.parse(old.dataset.value)));
   }
-  const next=list.querySelector(`[data-value="${CSS.escape(path)}"]`);
+  const next=list.querySelector(`[data-value="${CSS.escape(JSON.stringify(path))}"]`);
   if(!next)return draw();
   next.classList.remove("read");
   next.classList.add("sel");
@@ -402,8 +444,8 @@ function stepComment(by){
   }
   for(let i=0;i<rows.length;i++){
     const c=rows[(start+i)%rows.length];
-    if(c.status==="resolved" && !finding(c.id)?.changed_sources)continue;
-    if(files)go(c.path,c.line,true);
+    if(commentStatus(c)==="resolved")continue;
+    if(files){panelId=c.id;go(c.path,c.line,true);}
     focusComment(threadId(c.id));
     return;
   }
@@ -460,14 +502,19 @@ function highlight(value, reference){
 function warningButton(f) {
   const c=thread(f.id), decided=decisionMatches(f,c?.decision);
   const label=esc(f.rule_id)+" · "+(decided?verdict(c.decision):"Review advisory");
-  return button("line-notes",label+(c?.body?" "+icon("chat"):""),"flag","inline-warning",f.line);
+  const visible=showInNotes(f);
+  return button("advisory",label+(visible && c?.body?" "+icon("chat"):""),"flag","inline-warning",f.id);
 }
 function lines(f) {
   const flagged=warnings(file);
-  const marked=new Set(reviewItems(file).map(c=>c.line).filter(Boolean));
+  const marked=new Map();
+  for(const c of notes(file)){
+    if(c.line && marked.get(c.line)!=="open")marked.set(c.line,commentStatus(c));
+  }
+  for(const f of flagged)if(f.line && !marked.has(f.line))marked.set(f.line,"flagged");
   if(solo>=0 && !f.columns[solo])return empty("File absent");
   const keep=new Set();
-  for (const row of [...f.changes,focus,...[...marked].map(rowFor)]) {
+  for (const row of [...f.changes,focus,...[...marked.keys()].map(rowFor)]) {
     if(row>=0) for(let i=row-2;i<=row+2;i++) keep.add(i);
   }
   let result="";
@@ -486,8 +533,10 @@ function lines(f) {
       let style="";
       if(i===state.base && row.some(k=>!k)) style="cut";
       if(i!==state.base && text!==original) style=base?"edit":"add";
-      const number=i===state.target ? button(marked.has(num)?"line-notes":"line",String(num),"",marked.has(num)?"ln has":"ln",num,
-        (marked.has(num)?"Show comments on line ":"Comment on line ")+num):`<span class="ln">${num}</span>`;
+      const mark=marked.get(num);
+      const action=mark==="flagged" && commentFilter!=="all"?"line-warnings":mark?"line-notes":"line";
+      const title=mark==="flagged"?"Show advisories on line ":mark?"Show comments on line ":"Comment on line ";
+      const number=i===state.target ? button(action,String(num),"",mark?"ln has "+mark:"ln",num,title+num):`<span class="ln">${num}</span>`;
       const flags=i===state.target?flagged.filter(f=>f.line===num).map(warningButton).join(""):"";
       const code=`<code>${solo>=0?esc(text):highlight(text,original)}</code>`;
       return `<div class="cell ${solo>=0?"":style} ${flags?"flagged":""}">${number}${flags?`<div class="annotated">${code}${flags}</div>`:code}</div>`;
@@ -509,10 +558,9 @@ function resolutionHistory(c) {
 }
 function previewNote(c) {
   const label=c.stale?"Original line changed":c.line?"Line "+c.line:"File comment";
-  const status=resolved(c)?"Resolved exception":finding(c.id)?.changed_sources?"Needs review":c.status==="resolved"?"Resolved":"";
   const title=c.body||c.decision?.recommendation?.summary||c.rule_id;
-  return `<div class="preview-note" data-note="${esc(c.id)}">
-    <div class="flex">${icon("chat")}<small>${label}</small>${status?`<small>${status}</small>`:""}${push}
+  return `<div class="preview-note ${commentStatus(c)}" data-note="${esc(c.id)}">
+    <div class="flex">${icon("chat")}<small>${label}</small>${statusBadge(c)}${push}${statusButton(c)}
       ${button("edit","Edit","pencil","",c.id,"Edit comment or reply")}</div>
     ${title?`<div>${esc(title)}</div>`:""}
     ${c.reply?`<div class="reply"><b>Reply</b> · ${esc(c.reply)}</div>`:""}
@@ -549,7 +597,7 @@ function annotatePreview(box){
     }
     host.classList.add("review-block");
     if(warnings.length)host.classList.add("flagged");
-    if(notes.length)host.classList.add("commented");
+    if(notes.length)host.classList.add("commented",groupStatus(notes));
     const nested=inline && !anchor.firstChild?.textContent.trim() && anchor.firstElementChild?.hasAttribute("data-lines");
     if(!nested)host.insertAdjacentHTML("afterbegin",control);
     if(warnings.length)host.insertAdjacentHTML(inline?"afterbegin":"beforebegin",warnings.map(warningButton).join(""));
@@ -622,6 +670,8 @@ function drawPage(position){
         }
       }
     }).catch(e=>notice(e.message));
+  } else if(position) {
+    page.scrollTo(position.left,position.top);
   } else if(focus>=0) {
     const row=$("r"+focus);
     (row?.querySelector(".flagged")||row)?.scrollIntoView({block:"start",inline:"nearest"});
@@ -657,7 +707,7 @@ function recommendation(f,c){
   if(!proposal && !decision)return "";
   const current=proposal && decisionMatches(f,decision);
   const previous=decision && !current;
-  const choice=proposal && !f.stale && !current && !resolved(c);
+  const choice=proposal && !f.stale && !current && !resolvedException(c);
   const render=(p,edited,editable)=>`<strong>${esc(p.summary)}</strong>
     ${p.reason?`<p>${esc(p.reason)}</p>`:""}
     ${p.after!=null?`<div class="replacement">
@@ -669,7 +719,7 @@ function recommendation(f,c){
   return `<div class="proposal">
     ${previous?`<details><summary>${verdict(decision)} · Earlier recommendation</summary>${render(decision.recommendation,decision.edited_text,false)}</details>`:""}
     ${proposal?`<div class="flex"><b>Recommendation</b>${push}${current?`<span class="pill">${verdict(decision)}</span>`:""}</div>
-      ${render(proposal,current && decision.edited_text,!f.stale && !resolved(c))}`:""}
+      ${render(proposal,current && decision.edited_text,!f.stale && !resolvedException(c))}`:""}
     <div class="flex">
     ${choice?button("accept","Accept","check","primary",c.id)+button("decline","Decline","close","border",c.id):""}
     ${decision?button("clear","Undo decision","","border",c.id):""}
@@ -680,17 +730,18 @@ function card(c) {
   const f=finding(c.id)||exception(c.id);
   c=thread(c.id)||c;
   const path=f?f.path:c.path;
+  const candidateId=f?.review_id??(c.etag && c.id);
   const commits = c.commits || [];
   const evidence = commits.length ? commits : [...(c.reply||"").matchAll(/\b[0-9a-f]{7,40}\b/g)].map(m=>m[0]).filter(h=>Object.keys(state.recent).some(k=>k.startsWith(h)));
   const number = f?f.line:c.line;
   const caption = (f?path:primaryPath(path))+(number?" · "+number:"");
   const jump = Object.hasOwn(state.files,path) ? button("jump",esc(caption),f?"diff":"","path",c.id,f?"View in comparison":"") : `<b>${esc(caption)}</b>`;
-  return `<div class="thread" tabindex="-1" id="${esc(threadId(c.id))}">
+  return `<div class="thread${thread(c.id)?" "+commentStatus(c):""}" tabindex="-1" id="${esc(threadId(c.id))}">
     <div class="flex">${c.rule_id?`<span class="pill">${esc(c.rule_id)}</span>`:""}${jump}
-    ${!f&&c.stale?'<small>Original line changed</small>':""}${f?.changed_sources?'<span class="warning-badge">Needs review</span>':resolved(c)?'<span class="pill">Resolved exception</span>':c.status==="resolved"?'<small>Resolved</small>':""}</div>
+    ${!f&&c.stale?'<small>Original line changed</small>':""}${statusBadge(c)}</div>
     ${f?.changed_sources?`<p>Source or caller changed · ${esc(f.changed_sources.join(", "))}</p>`:""}
     ${resolutionHistory(c)}
-    ${resolved(c)?`<details><summary>Watched files</summary>${Object.keys(c.exception).map(p=>`<p>${esc(p)}</p>`).join("")}</details>`:""}
+    ${resolvedException(c)?`<details><summary>Watched files</summary>${Object.keys(c.exception).map(p=>`<p>${esc(p)}</p>`).join("")}</details>`:""}
     ${f?`<p class="warning-text">${esc(f.message)}</p>${context(f)}`:""}
     ${!f && c.sr7_text && c.sr7_text.length>1?`<details><summary>Source text</summary><blockquote>${esc(c.sr7_text)}</blockquote></details>`:""}
     ${c.rule_id&&state.rules[c.rule_id]?`<details><summary>Review criterion</summary>${esc(state.rules[c.rule_id])}</details>`:""}
@@ -698,17 +749,22 @@ function card(c) {
     ${c.body?`<p>${c.rule_id?"<b>Comment</b> · ":""}${esc(c.body)}</p>`:""}
     ${c.reply?`<div class="reply"><b>Reply</b><p>${esc(c.reply)}</p></div>`:""}
     <div class="flex">${f?.recommendation||c.decision?"":button("edit",c.body?"Edit or reply":"Comment","chat","border",c.id)}
-    ${c.etag||f?.review_id?button("candidate","Lint candidate","flag","",f?.review_id||c.id):""}
+    ${statusButton(c)}
+    ${typeof candidateId==="string"?button("candidate","Lint candidate","flag","",candidateId):""}
     ${evidence.map(h=>button("commit",(commits.length?"":"Cited ")+esc(h.slice(0,9)),"link","",h,"View commit")).join("")}
     ${push}<small>${esc(c.created?.slice(0,10))}</small></div></div>`;
 }
-function drawPanel(line=panelLine) {
+function drawPanel(line=panelLine,id=panelId) {
   const activeLine=line||panelLine;
-  const marker=activeLine && page.querySelector(`.inline-warning[data-value="${activeLine}"]`);
+  const warning=activeLine && (finding(id)||warnings(file).find(f=>f.line===activeLine));
+  const marker=warning && page.querySelector(`.inline-warning[data-value="${CSS.escape(JSON.stringify(warning.id))}"]`);
   const top=marker?.getBoundingClientRect().top;
-  panelLine=drawer==="notes"?line:null;
+  panelLine=drawer==="notes" || drawer==="warnings"?line:null;
   const refs=drawer==="refs";
-  const advisory=drawer==="warnings" || (!refs && warnings(file).some(f=>!panelLine||f.line===panelLine));
+  const inScope=c=>!panelLine||c.line===panelLine;
+  const items=(drawer==="warnings"?warnings(file):reviewItems(file)).filter(inScope);
+  panelId=panelLine ? (items.find(c=>c.id===id)||items[0])?.id : null;
+  const advisory=drawer==="warnings" || (!refs && items.some(c=>finding(c.id)));
   panel.classList.toggle("advisory",advisory);
   panel.hidden=!drawer;
   if(marker){
@@ -718,10 +774,12 @@ function drawPanel(line=panelLine) {
   writeUrl();
   if(!drawer){panel.replaceChildren();return;}
   const content=refs ? (state.refs[file]||[]).map(([path,n,kind,text])=>
-    button("ref",`<b>${esc(primaryPath(path))}</b><small> · ${n} · ${kind}</small><p>${esc(text)}</p>`,"","jump",JSON.stringify([path,n]))).join("") :
-    (drawer==="warnings"?warnings(file):reviewItems(file)).filter(c=>!panelLine||c.line===panelLine).map(card).join("");
-  panel.innerHTML=`<div class="flex"><b>${refs?"Incoming references":drawer==="warnings"?"File advisories":panelLine?"Line "+panelLine:"File discussions"}</b>${push}
-    ${refs||drawer==="warnings"?"":button("line",advisory?"Separate comment":"Comment","plus","",panelLine||"")}${button("close","","close","","","Close panel")}</div>`+(content||empty(refs?"No incoming references":"Start a discussion"));
+    button("ref",`<b>${esc(primaryPath(path))}</b><small> · ${n} · ${kind}</small><p>${esc(text)}</p>`,"","jump",[path,n])).join("") :
+    items.map(card).join("");
+  panel.innerHTML=`<div class="flex"><b>${refs?"Incoming references":panelLine?"Line "+panelLine:drawer==="warnings"?"File advisories":"File discussions"}</b>${push}
+    ${refs||drawer==="warnings"?"":button("line",advisory?"Separate comment":"Comment","plus","",panelLine||"")}${button("close","","close","","","Close panel")}</div>`+
+    (drawer==="notes"?statusFilter([...byId.values()].filter(c=>c.path===file && inScope(c))):"")+
+    (content||empty(refs?"No incoming references":commentFilter==="all"?"Start a discussion":"No matching discussions"));
   if(drawer==="notes")panel.firstElementChild.insertAdjacentHTML("beforeend",`<div class="flex comment-nav">${commentButtons}</div>`);
   panel.scrollTop=0;
 }
@@ -746,7 +804,7 @@ async function candidate(id){
     <h3>Commit evidence</h3>
     ${row.evidence.map(e=>`<details ${row.evidence.length===1?"open":""}><summary>${esc(e.kind)} · ${esc((e.commit||e.ref).slice(0,10))} · ${esc(e.result)}</summary>
       <pre>${esc(e.diff||"No target file diff available.")}${e.truncated?"\n… truncated":""}</pre>
-      ${row.stage==="verify" && e.result==="replacement verified"?button("link-evidence","Review commit link…","link","border",JSON.stringify([id,e.commit])):""}
+      ${row.stage==="verify" && e.result==="replacement verified"?button("link-evidence","Review commit link…","link","border",[id,e.commit]):""}
     </details>`).join("")||'<p>No linked or matching commit yet.</p>'}
     ${proposalBody(row.rule)}
     ${command && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(id)?`<p>Local to this repository. Leaves CI unchanged.</p><pre>skill-ci review ${command} ${esc(id)}</pre>`:""}
@@ -793,8 +851,8 @@ function revise(id){
 function edit(id,line,end=line){
   const old=thread(id), f=finding(id)||exception(id), source=old||f;
   const statuses=[["open","Open"],["resolved","Resolved"]];
-  if(old?.exception)statuses.push(["keep-exception",resolved(old)?"Resolved exception":"Keep previous exception"]);
-  if(f && !f.outside && !f.stale && !f.review_id && !resolved(old||{}))
+  if(old?.exception)statuses.push(["keep-exception",resolvedException(old)?"Resolved exception":"Keep previous exception"]);
+  if(f && !f.outside && !f.stale && !f.review_id && !resolvedException(old||{}))
     statuses.push(["exception",old?.exception?"Renew exception":"Resolve as exception"]);
   const choices=[];
   if(!old && line && end>line){
@@ -850,7 +908,7 @@ async function save(data){
       result.comments.length===state.comments.length &&
       result.comments.every((c,i)=>{
         const prior=state.comments[i];
-        return c.id===prior.id && (c.id===data.id ? c.path===prior.path && c.line===prior.line : c.etag===prior.etag);
+        return c.id===prior.id && (c.id===data.id ? c.path===prior.path && c.line===prior.line && c.status===prior.status : c.etag===prior.etag);
       }) &&
       result.reviewed.length===reviewed.size && result.reviewed.every(read) &&
       result.candidates.filter(c=>c.stage==="eligible").length===eligible().length;
@@ -860,7 +918,7 @@ async function save(data){
       const single=result.reviewed.length===reviewed.size+(data.checked?1:-1) &&
         result.reviewed.includes(data.path)===data.checked && result.reviewed.every(p=>read(p)||p===data.path);
       reviewed=new Set(state.reviewed);
-      if(single && tab==="files" && !unreviewed && buttonRow?.dataset.value===data.path){
+      if(single && tab==="files" && !unreviewed && buttonRow && JSON.parse(buttonRow.dataset.value)===data.path){
         $("progress").querySelector("progress").value=reviewed.size;
         $("progress").querySelector("small").textContent=reviewed.size+" / "+Object.keys(state.files).length;
         if(data.checked)buttonRow.insertAdjacentHTML("beforeend",icon("check"));
@@ -886,7 +944,7 @@ async function action(act,value){
     case "adopt":case "reject":case "reopen":case "withdraw":await decideCandidate(queue().find(c=>c.id===value),act);break;
     case "unread":unreviewed=!unreviewed;drawList();break;
     case "file":go(value);break;
-    case "ref":go(...JSON.parse(value));break;
+    case "ref":go(...value);break;
     case "scroll":focusComment(value);break;
     case "prev-comment":stepComment(-1);break;
     case "next-comment":stepComment(1);break;
@@ -900,9 +958,22 @@ async function action(act,value){
     case "expand":compact=false;focus=Number(value);drawPage();break;
     case "refs":case "notes":case "warnings":case "close":
       drawer=drawer===act||act==="close"?"":act;toolbar();drawPanel(null);break;
-    case "line-notes":selectedComment=null;drawer="notes";toolbar();drawPanel(Number(value));break;
+    case "advisory":{
+      const f=finding(value);
+      selectedComment=null;
+      drawer=showInNotes(f)?"notes":"warnings";toolbar();drawPanel(f.line,f.id);break;
+    }
+    case "line-notes":case "line-warnings":
+      selectedComment=null;
+      drawer=act==="line-warnings"?"warnings":"notes";toolbar();drawPanel(Number(value),null);break;
     case "preview-add":edit(null,...value.split(" ").map(Number));break;
     case "new":case "line":edit(null,Number(value)||null);break;
+    case "resolve-comment":case "reopen-comment":{
+      const status=act==="resolve-comment"?"resolved":"open";
+      await save({action:"status",id:value,status,etag:thread(value).etag});
+      notice(status==="resolved"?"Discussion resolved":"Discussion reopened");
+      break;
+    }
     case "edit":edit(value);break;
     case "revise":revise(value);break;
     case "candidate":{
@@ -911,7 +982,7 @@ async function action(act,value){
       selectedCandidate=value;filter=row.stage;tab="candidates";drawer="";$("query").value="";draw();break;
     }
     case "link-evidence":{
-      const [id,sha]=JSON.parse(value);
+      const [id,sha]=value;
       modal.close();
       edit(id);
       const commits=modal.querySelector("[name=commits]");
@@ -945,8 +1016,10 @@ async function action(act,value){
 }
 document.addEventListener("click", e=>{
   const btn=e.target.closest("[data-act]");
-  if(btn?.dataset.act==="context"){
-    const f=finding(btn.dataset.value);
+  if(!btn)return;
+  const value=JSON.parse(btn.dataset.value);
+  if(btn.dataset.act==="context"){
+    const f=finding(value);
     const block=btn.closest(".excerpt");
     const top=block.querySelector(".hit").getBoundingClientRect().top;
     const area=btn.closest("#panel,#page");
@@ -955,7 +1028,16 @@ document.addEventListener("click", e=>{
     area.scrollTop+=parent.querySelector(".hit").getBoundingClientRect().top-top;
     return;
   }
-  if(btn)action(btn.dataset.act,btn.dataset.value).catch(e=>notice(e.message));
+  action(btn.dataset.act,value).catch(e=>notice(e.message));
+});
+document.addEventListener("change",e=>{
+  if(!e.target.matches(".comment-filter select"))return;
+  const container=e.target.closest("aside, #panel");
+  commentFilter=e.target.value;
+  indexReview();
+  draw({top:page.scrollTop,left:page.scrollLeft,unplaced:page.querySelector(".file-notes")?.open});
+  if(tab==="files" && filter==="noted" && visible.length && !visible.includes(file))go(visible[0]);
+  container.querySelector(".comment-filter select")?.focus({preventScroll:true});
 });
 $("query").oninput=()=>{drawList();if(tab!=="files")drawPage();};
 $("profiles").onchange=e=>load(e.target.value);
@@ -970,6 +1052,7 @@ $("export").onclick=()=>{
 };
 $("help").onclick=()=>dialog("Review shortcuts",`<p>Click a target line number to start a discussion. A filled number opens its comments. In Preview, use the plus beside a block to add a comment or Edit on a comment to change it.</p>
   <p>File dots follow pane order, skipping the base. Gold means changed, green means new, gray means identical and a dashed ring means missing. Hover over a dot for the source and base.</p>
+  <p>Use Comments in Files or Discussions to show all, open (blue) or resolved (green) comments. An open comment takes priority on a shared line. Export includes every discussion.</p>
   <p>Lint candidates counts proposals ready for review. Use Needs design to draft a rule from verified evidence. Approval saves an implementation proposal. Reject sets it aside. Use the status filter to revisit decisions.</p>
   <p>Amber markers open advisories in the diff and preview. Accept or decline a recommendation to record your decision in its discussion. You can undo it or add a comment. To hide a reviewed warning, edit its discussion and choose Resolve as exception. Check Resolved exceptions to see the watched files.</p>
   <p><kbd>/</kbd> Search files and text &nbsp; <kbd>j</kbd> <kbd>k</kbd> Next or previous file</p>

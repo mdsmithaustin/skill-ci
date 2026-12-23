@@ -85,7 +85,7 @@ For example, editing a file with two open comments writes one warning to standar
 skill-ci: warning: skills/demo/SKILL.md: 2 open review comments
 ```
 
-The count includes comments with text and no recorded status. An edit anywhere in the file counts. A reply alone leaves a comment open. To close it, open `skill-ci review`, edit the discussion, and choose **Resolved**. Resolved threads and proposal decisions without a comment do not count.
+The count includes comments with text and no recorded status. An edit anywhere in the file counts. A reply alone leaves a comment open. To close it, open `skill-ci review` and choose **Resolve** on the discussion. Resolved threads and proposal decisions without a comment do not count.
 
 A full local check compares the working tree with HEAD and includes untracked files that Git does not ignore. `skill-ci check --fast` uses staged changes only.
 
@@ -97,6 +97,9 @@ The warning leaves the check count and exit status unchanged. The launcher keeps
 
 - Read the dots beside each file in pane order, skipping the base. In a three-way comparison with a center base, the first dot compares the left pane to the center and the second compares the right pane to the center. Gold means changed, green means new, gray means identical and a dashed ring means missing. Hover for the source names. **All files** includes files absent from the target.
 - Search by path or text with `/`. Filter by file status, comments or review progress. Use `j` and `k` for files, and `n` and `p` for changed blocks.
+- In **Files** or **Discussions**, set **Comments** to **Open** (blue), **Resolved** (green) or **All** (the default). Pair **With comments** and **Open** to find files with outstanding discussions. The selection follows you between tabs and stays in the URL on reload.
+- A blue file count or line marker means at least one visible comment is open. Green means all visible comments there are resolved. **Needs review** appears under **Open** when a watched file changes. Active advisories remain available in every view.
+- Choose **Resolve** or **Reopen** on a discussion or a preview comment. The viewer saves immediately. If the new status falls outside the filter, the discussion disappears from the list.
 - Choose **Next open** or press `]` to visit each open comment. Press `[` to go back. Navigation wraps within the filtered list. **Files** starts in the current file and opens the discussion panel. **Discussions** follows the result order and includes notes on missing files.
 - Choose **Preview** or press `v` for rendered Markdown. Use the expand control beside a source to read one column at full width. Local Markdown links can open other files in the same comparison. Remote images are suppressed.
 - In the target preview, use **+** beside a block to add a comment. For a block with multiple lines, select the source line. Comments and replies appear beside their text. Choose **Edit** to revise them. **File and unplaced comments** holds file-wide notes and comments that no longer map to a rendered block.
@@ -104,7 +107,7 @@ The warning leaves the check count and exit status unchanged. The launcher keeps
 - Click a target line number, or press `c` for a file comment. Keep reasoning in the reply. Enter space-separated commit hashes for actual implementation evidence. The viewer verifies ancestry against the loaded target revision. Open a hash to inspect its diff. A citation found in an old reply is labeled separately.
 - Press `r` to mark a comparison reviewed. A change in any column invalidates that mark. Moved text can carry a comment to its new line. Ambiguous or removed text stays in **Discussions** with the original excerpt.
 - Expand **Resolution history** on a discussion or preview note to see when someone resolved or reopened it. The viewer shows changes in order, in your local time. It starts recording with the first status change you save in this version. Older discussions keep their current status without an estimated date.
-- Use **Export comments** for a local JSON copy. Discussion status alone has no effect on lint.
+- **Export comments** saves every discussion to a local JSON file, including those hidden by filters. Discussion status alone has no effect on lint.
 
 ## Connect existing evidence
 
@@ -137,15 +140,17 @@ The scan producer can include a `recommendation` with a `summary` and optional `
 
 Choose **Edit proposal** beside proposed text to start with the suggested wording. **Accept with edits** saves your version alongside the original proposal and keeps your comment separate. Reopening the editor starts with your last accepted wording. **Restore original** resets the editor, and **Cancel** leaves the saved decision alone.
 
-For a reviewed Markdown warning, choose **Resolve as exception** in the discussion status menu. **Resolved** alone closes the discussion. An exception also removes the warning from the active count, amber markers and review summary. Find it in **Advisories → Resolved exceptions**. Expand **Watched files** to see its scope. Choose **Open** to bring it back manually.
+For a reviewed Markdown warning, choose **Resolve as exception** in the discussion status menu. **Resolved** alone closes the discussion. An exception also removes the warning from the active count, amber markers and review summary. Find it in **Advisories → Resolved exceptions**. Expand **Watched files** to see its scope. Choose **Reopen** to remove the exception and restore the warning.
 
-The private discussion stores content hashes for the target file and direct callers identified by Markdown links, file paths or skill tokens in the target comparison. Prose mentions are excluded. **Rebuild / reload** checks those files and the set of callers. A changed file or an added or removed caller brings the warning back for review and lists the affected paths. Unrelated commits and changes in comparison columns leave the exception intact. Editing a reply preserves the previous hashes. Choose **Renew exception** to accept a changed context. The scanner and CI are unchanged.
+The private discussion stores content hashes for the target file and direct callers identified by Markdown links, file paths or skill tokens in the target comparison. Prose mentions are excluded. **Rebuild / reload** checks those files and the set of callers. A changed file or an added or removed caller brings the warning back for review and lists the affected paths. Unrelated commits and changes in comparison columns leave the exception intact. Editing a reply preserves the previous hashes. For **Needs review**, use the editor. Choose **Renew exception** to accept a changed context or **Open** to remove the exception. The scanner and CI are unchanged.
 
 Keep the ID stable when lines move. If an ID disappears from the snapshot, its discussion stays in **Past discussions** or **Resolved exceptions**. Compare replies with committed changes before deriving a rule. Keep a valid alternative alongside a failing regression example. Behavior claims still require live evidence.
 
 The server binds to 127.0.0.1 and serves the comparison to local clients. Keep it on a trusted machine. Do not publish the port or include private comments, snapshots or credentials in source control.
 
 ## Lint candidates
+
+The viewer requires a text discussion ID for lint candidates. You can still edit, resolve and reopen imported discussions with numeric IDs.
 
 The **Lint candidates** tab counts reusable proposals ready for review. **Advisories** counts current findings. A committed edit supplies evidence for a proposal. The reviewer decides which behavior should generalize, where the check belongs and how to distinguish a violation from a valid alternative.
 

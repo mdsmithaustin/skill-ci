@@ -90,6 +90,8 @@ class Report:
         rows = []
         saved = {p.stem for p in self.session.adoptions.glob("*.json") if p.is_file()}
         for ident, item in reversed(self.threads.items()):
+            if not isinstance(ident, str):
+                continue
             if not item.get("commits") and (not saved or digest(ident) not in saved):
                 continue
             row = self.one(ident)
