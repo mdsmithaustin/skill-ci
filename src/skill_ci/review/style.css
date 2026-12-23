@@ -133,6 +133,10 @@ td,th{border:1px solid var(--line);padding:3px}
 #panel .jump{width:100%;display:block;text-align:left;white-space:normal;overflow-wrap:anywhere;padding:12px 4px;border-bottom:1px solid var(--line)}
 .feed{max-width:900px;margin:0 auto;padding:0 24px 36px}
 .thread{padding:18px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.thread:focus{outline:2px solid var(--blue);outline-offset:-2px;scroll-margin-top:64px}
+#panel>.flex{flex-wrap:wrap}
+.comment-nav{width:100%}
+#panel .thread:focus{scroll-margin-top:110px}
 .thread .flex{flex-wrap:wrap}
 .thread p,blockquote{white-space:pre-wrap}
 .thread summary{margin:8px 0}

@@ -27,6 +27,7 @@ const options = (pairs, key) => pairs.map(([k,v])=>`<option value="${esc(k)}" ${
 const empty = text => `<div class="empty">${esc(text)}</div>`;
 const params = new URLSearchParams(location.search);
 let state, file, tab = "files", filter = "", unreviewed = false, preview = false, compact = true;
+let selectedComment;
 let selectedCandidate=params.get("candidate");
 let visible = [], focus = -1, drawer = "", panelLine = null, renderId = 0, timer, busy = false, solo = -1;
 const page = $("page"), panel = $("panel"), modal = $("modal");
@@ -98,6 +99,7 @@ async function load(name, refresh=false) {
     if (!refresh) {
       filter = state.sources.length===1 ? "all" : "target";
       $("query").value = "";
+      selectedComment=null;
       unreviewed = false;
       drawer = "";
       if (first && ["files","chat","flag","candidates"].includes(params.get("view"))) tab = params.get("view");
@@ -341,10 +343,11 @@ function drawList() {
   $("list").innerHTML=html||empty("No matches");
 }
 function openTab(next) {
+  selectedComment=null;
   tab=next; filter=tab==="files"&&current()?.kind!=="missing"?"target":defaultFilter(tab);
   $("query").value="";drawer="";unreviewed=false;draw();
 }
-function go(path,line) {
+function go(path,line,commentId) {
   if (!Object.hasOwn(state.files,path)) return notice("This file is outside the comparison.");
   const listed=tab==="files" && visible.includes(path);
   if (tab!=="files"){tab="files";filter="all";$("query").value="";}
@@ -352,7 +355,10 @@ function go(path,line) {
   if(line || !current().columns[solo])solo=-1;
   if (!fileMatches(path)){filter="all";unreviewed=false;$("query").value="";}
   focus=rowFor(line); if (line) preview=false;
-  drawer="";document.body.classList.remove("menu");
+  if(!commentId)selectedComment=null;
+  drawer=commentId?"notes":"";
+  panelLine=commentId?line:null;
+  document.body.classList.remove("menu");
   if(!listed)return draw();
   const list=$("list");
   const old=list.querySelector(".sel");
@@ -370,6 +376,34 @@ function go(path,line) {
 function step(amount){
   const i=visible.indexOf(file);
   if (visible.length) go(visible[(i+amount+visible.length)%visible.length]);
+}
+const commentButtons=button("prev-comment","","up","border","","Previous open comment ([)")+
+  button("next-comment","Next open","down","border","","Next open comment (])");
+function focusComment(id){
+  selectedComment=id;
+  document.body.classList.remove("menu");
+  const card=$("thread-"+id);
+  card.focus({preventScroll:true});
+  card.scrollIntoView({block:"start"});
+}
+function stepComment(by){
+  const files=tab==="files";
+  const rows=files ? visible.flatMap(path=>notes(path).slice().sort((a,b)=>a.line-b.line)) : feedRows.slice();
+  if(by<0)rows.reverse();
+  const index=rows.findIndex(c=>c.id===selectedComment);
+  let start=index+1;
+  if(files && index<0 && visible.includes(file)){
+    start=Math.max(0,rows.findIndex(c=>by>0?c.path>=file:c.path<=file));
+  }
+  for(let i=0;i<rows.length;i++){
+    const c=rows[(start+i)%rows.length];
+    const issue=finding(c.id);
+    if(c.status==="resolved" && !issue?.changed_sources)continue;
+    if(files)go(c.path,issue?issue.line:c.line,c.id);
+    focusComment(c.id);
+    return;
+  }
+  notice("No open comments match these filters.");
 }
 function change(by){
   const changes=current().changes;
@@ -402,11 +436,11 @@ function toolbar(){
   $("actions").innerHTML=tab==="files"?button("refs","References "+count(state.refs[file]?.length||0),"link",drawer==="refs"?"active":"")+
     (warnings(file).length?button("warnings","Advisories "+count(warnings(file).length),"flag","warning-badge"):"")+
     button("notes","Comments "+count(notes(file).length),"chat",drawer==="notes"?"active":"")+
-    button("new","Comment","plus","optional")+push+
+    (drawer==="notes"?"":commentButtons)+button("new","Comment","plus","optional")+push+
     (solo>=0?button("all-sides","All sources","diff","border"):!preview&&state.sources.length>1?button("compact",compact?"Show all lines":"Hide unchanged","","border")+
     button("prev-change","","up","","","Previous change")+`<small>${f.changes.length} changed lines</small>`+button("next-change","","down","","","Next change"):"")+
     button("prev","","left","border","","Previous file")+button("next","","right","border","","Next file"):
-    tab==="chat"?"Comments, replies and linked commits in this comparison.":
+    tab==="chat"?commentButtons+"Comments, replies and linked commits in this comparison.":
     !state.hasScan?"No snapshot supplied. Start with --advisories FILE to load warnings.":
     !state.scanHead?"Snapshot loaded without a target revision.":`Snapshot ${esc(state.scanHead.slice(0,9))} · ${state.scanHead===state.sources[state.target].revision?"Advisory only":"Target revision changed. Refresh the scan."}`;
 }
@@ -647,7 +681,7 @@ function card(c) {
   const number = f?f.line:c.line;
   const caption = (f?path:primaryPath(path))+(number?" · "+number:"");
   const jump = Object.hasOwn(state.files,path) ? button("jump",esc(caption),f?"diff":"","path",c.id,f?"View in comparison":"") : `<b>${esc(caption)}</b>`;
-  return `<div class="thread" id="thread-${esc(c.id)}">
+  return `<div class="thread" tabindex="-1" id="thread-${esc(c.id)}">
     <div class="flex">${c.rule_id?`<span class="pill">${esc(c.rule_id)}</span>`:""}${jump}
     ${!f&&c.stale?'<small>Original line changed</small>':""}${f?.changed_sources?'<span class="warning-badge">Needs review</span>':resolved(c)?'<span class="pill">Resolved exception</span>':c.status==="resolved"?'<small>Resolved</small>':""}</div>
     ${f?.changed_sources?`<p>Source or caller changed · ${esc(f.changed_sources.join(", "))}</p>`:""}
@@ -678,12 +712,13 @@ function drawPanel(line=panelLine) {
     marker.scrollIntoView({block:"nearest",inline:"nearest"});
   }
   writeUrl();
-  if(!drawer)return;
+  if(!drawer){panel.replaceChildren();return;}
   const content=refs ? (state.refs[file]||[]).map(([path,n,kind,text])=>
     button("ref",`<b>${esc(primaryPath(path))}</b><small> · ${n} · ${kind}</small><p>${esc(text)}</p>`,"","jump",JSON.stringify([path,n]))).join("") :
     (drawer==="warnings"?warnings(file):reviewItems(file)).filter(c=>!panelLine||c.line===panelLine).map(card).join("");
   panel.innerHTML=`<div class="flex"><b>${refs?"Incoming references":drawer==="warnings"?"File advisories":panelLine?"Line "+panelLine:"File discussions"}</b>${push}
     ${refs||drawer==="warnings"?"":button("line",advisory?"Separate comment":"Comment","plus","",panelLine||"")}${button("close","","close","","","Close panel")}</div>`+(content||empty(refs?"No incoming references":"Start a discussion"));
+  if(drawer==="notes")panel.firstElementChild.insertAdjacentHTML("beforeend",`<div class="flex comment-nav">${commentButtons}</div>`);
   panel.scrollTop=0;
 }
 function dialog(title,body,cls=""){
@@ -848,7 +883,9 @@ async function action(act,value){
     case "unread":unreviewed=!unreviewed;drawList();break;
     case "file":go(value);break;
     case "ref":go(...JSON.parse(value));break;
-    case "scroll":document.body.classList.remove("menu");$("thread-"+value)?.scrollIntoView({block:"start"});break;
+    case "scroll":focusComment(value);break;
+    case "prev-comment":stepComment(-1);break;
+    case "next-comment":stepComment(1);break;
     case "jump":{const c=finding(value)||exception(value)||thread(value);go(c.path,c.line);break;}
     case "next":step(1);break;
     case "prev":step(-1);break;
@@ -859,7 +896,7 @@ async function action(act,value){
     case "expand":compact=false;focus=Number(value);drawPage();break;
     case "refs":case "notes":case "warnings":case "close":
       drawer=drawer===act||act==="close"?"":act;toolbar();drawPanel(null);break;
-    case "line-notes":drawer="notes";toolbar();drawPanel(Number(value));break;
+    case "line-notes":selectedComment=null;drawer="notes";toolbar();drawPanel(Number(value));break;
     case "preview-add":edit(null,...value.split(" ").map(Number));break;
     case "new":case "line":edit(null,Number(value)||null);break;
     case "edit":edit(value);break;
@@ -932,6 +969,7 @@ $("help").onclick=()=>dialog("Review shortcuts",`<p>Click a target line number t
   <p>Lint candidates counts proposals ready for review. Use Needs design to draft a rule from verified evidence. Approval saves an implementation proposal. Reject sets it aside. Use the status filter to revisit decisions.</p>
   <p>Amber markers open advisories in the diff and preview. Accept or decline a recommendation to record your decision in its discussion. You can undo it or add a comment. To hide a reviewed warning, edit its discussion and choose Resolve as exception. Check Resolved exceptions to see the watched files.</p>
   <p><kbd>/</kbd> Search files and text &nbsp; <kbd>j</kbd> <kbd>k</kbd> Next or previous file</p>
+  <p><kbd>]</kbd> Next open comment &nbsp; <kbd>[</kbd> Previous open comment. Wraps within the filtered Files or Discussions list.</p>
   <p><kbd>n</kbd> <kbd>p</kbd> Next or previous block &nbsp; <kbd>v</kbd> Preview</p>
   <p><kbd>r</kbd> Toggle reviewed &nbsp; <kbd>c</kbd> Comment &nbsp; <kbd>Esc</kbd> Close</p>
   <p>Green marks additions. Yellow marks edits. Red marks lines absent from another source. Stripes indicate a gap.</p>
@@ -939,6 +977,10 @@ $("help").onclick=()=>dialog("Review shortcuts",`<p>Click a target line number t
 document.onkeydown=e=>{
   if(e.key==="Escape"){if(!modal.open && drawer){drawer="";drawPanel();toolbar();}document.body.classList.remove("menu");return;}
   if(!state||modal.open||e.metaKey||e.altKey||e.ctrlKey||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
+  if((tab==="files" || tab==="chat") && (e.key==="]" || e.key==="[")){
+    e.preventDefault();
+    return stepComment(e.key==="]"?1:-1);
+  }
   if(e.key==="/"){e.preventDefault();document.body.classList.add("menu");$("query").focus();}
   if(e.key==="?")$("help").click();
   const act={j:"next",k:"prev",n:"next-change",p:"prev-change",c:"new",r:"review",v:preview?"source":"preview"}[e.key];

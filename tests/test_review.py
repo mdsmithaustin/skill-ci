@@ -573,6 +573,65 @@ old = "../.."
         self.assertTrue(save(reload(), "open")["findings"])
         self.assertNotIn("exception", reload()["comments"][0])
 
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "browser test requires Playwright and Chromium")
+    def test_open_comment_navigation(self):
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        from playwright.sync_api import sync_playwright, expect
+        from skill_ci.review import Handler
+
+        self.path.with_name("notes.md").write_text("Other file")
+        comments = self.root / "comments.json"
+        line = dict(path="demo/SKILL.md", sr7_line=2, sr7_text="Target")
+        scan = self.root / "scan.json"
+        scan.write_text(json.dumps({"findings": [dict(line, id="changed", rule_id="G6", line=2)]}))
+        comments.write_text(json.dumps([
+            dict(line, id="legacy", body="First question"),
+            dict(line, id="closed", body="Already fixed", status="resolved"),
+            dict(line, id="second", body="Second question", status="open"),
+            dict(line, id="changed", rule_id="G6", body="Exception", status="resolved", exception={line["path"]: "before"}),
+            dict(path="demo/notes.md", id="file", body="Whole file"),
+            dict(path="demo/notes.md", id="old", sr7_line=1, sr7_text="Removed", body="Old note"),
+            dict(path="demo/gone.md", id="missing", body="Missing file"),
+        ]))
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        server.workspace = self.workspace("--comments", str(comments), "--advisories", str(scan))
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        browser = self.enterContext(sync_playwright()).chromium.launch()
+        self.addCleanup(browser.close)
+        page = browser.new_page()
+        page.goto(f"http://127.0.0.1:{server.server_port}/?file=demo/SKILL.md")
+        current = page.locator(".thread:focus")
+        forward = page.get_by_role("button", name="Next open comment")
+        forward.click()
+        expect(current).to_contain_text("First question")
+        page.keyboard.press("]")
+        expect(current).to_contain_text("Second question")
+        forward.click()
+        expect(current).to_contain_text("Needs review")
+        forward.click()
+        expect(current).to_contain_text("Whole file")
+        page.keyboard.press("]")
+        expect(current).to_contain_text("Original line changed")
+        page.keyboard.press("]")
+        expect(current).to_contain_text("First question")
+        page.keyboard.press("[")
+        expect(current).to_contain_text("Old note")
+        page.get_by_role("button", name="Discussions").click()
+        forward.click()
+        expect(current).to_contain_text("Missing file")
+        page.get_by_role("button", name="Previous open comment").click()
+        expect(current).to_contain_text("First question")
+        search = page.get_by_label("Search", exact=True)
+        search.press("]")
+        expect(search).to_have_value("]")
+        search.fill("Already fixed")
+        forward.click()
+        expect(page.get_by_role("status")).to_contain_text("No open comments")
+
     def test_preview_exposes_target_line_ranges_without_findings(self):
         self.path.write_bytes(b"---\r\nname: demo\r\n---\r\n# Hi\r\n\r\nFirst\r\nsecond\r\n\r\n- Item\r\n")
         s = self.workspace().sessions["three"]
