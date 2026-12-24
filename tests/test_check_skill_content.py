@@ -1146,16 +1146,11 @@ class ContentLint(ConventionsTree):
         self.assertEqual(code, 1)
         self.assertIn("MISSING-SINGLE-LABEL.svg", out)
 
-    def test_long_reference_labels_do_not_hide_destinations(self) -> None:
-        valid = "v" * 999
-        invalid = "i" * 1000
-        code, out = self.body(
-            f"[{valid}]: MISSING-999-LABEL.svg\n"
-            f"[{invalid}]: MISSING-1000-LABEL.svg"
-        )
+    def test_reference_label_is_limited_to_999_characters(self) -> None:
+        self.assertEqual(self.body(f"[{'i' * 1000}]: MISSING-1000-LABEL.svg")[0], 0)
+        code, out = self.body(f"[{'v' * 999}]: MISSING-999-LABEL.svg")
         self.assertEqual(code, 1)
         self.assertIn("MISSING-999-LABEL.svg", out)
-        self.assertIn("MISSING-1000-LABEL.svg", out)
 
     def test_reference_definition_inside_blockquote_fence_is_ignored(self) -> None:
         body = "> ```markdown\n> [example]: MISSING\n> ```"
